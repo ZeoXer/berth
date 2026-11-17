@@ -20,6 +20,7 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 - 同專案的服務用服務名稱互連，例如 `postgres://...@postgres:5432/...`
 - 狀態全部記在 Docker 上（環境變數在 container 設定裡，其餘在 label、volume 上），沒有另外的狀態檔
 - 每次 build 用的 Dockerfile 存在 `~/.berth/<project>/<service>.Dockerfile`
+- build 時會在 image 上記錄來源（路徑、檔案指紋、git commit、build 時間、`build_env`），所以能看出程式碼是否比部署的版本新，也能照原設定重新部署
 
 ## MCP 工具
 
@@ -29,6 +30,7 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 | `create_database` | 起 postgres / mysql / redis / mongodb，產生密碼、等到可連線，回傳 `DATABASE_URL` 等 |
 | `build_service` | 依序使用：傳入的 Dockerfile → 專案自己的 Dockerfile → zbpack 產生的。失敗時回傳 log 讓 agent 修 |
 | `run_service` | 起 container、接上 Traefik、做 HTTP health check，回傳網址與 log。重新部署時，沒傳的設定（環境變數、port、health 路徑、volume）沿用上一個 container；可用 `env_file` 從檔案讀值、`unset_env` 刪變數、`volumes` 掛持久目錄 |
+| `redeploy_service` | 程式碼改了之後用：照部署版本記錄的路徑、Dockerfile、`build_env` 重新 build，再重建 container（設定全部沿用）。build 失敗時原本的 container 不動。`get_status` 的 `source.state` 是 `changed` 時就是有東西要部署 |
 | `stop_service` / `start_service` | 暫停 / 恢復服務或整個專案，container 和設定都保留 |
 | `get_logs` / `get_status` | 查 log、查狀態 |
 | `destroy` | 移除服務或整個專案的 container、image、網路，並清掉沒在用的 build cache（BuildKit 無法區分是哪個專案的 cache，所以會清掉所有專案沒在用的 cache，其他專案下次 build 會慢一點）；資料庫資料和存下來的 Dockerfile 預設保留（`remove_data=true` 才刪）。只剩殘留物（例如只剩 volume）的專案也清得掉 |
@@ -40,8 +42,8 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 ```bash
 cd ~/andrewyang/berth
 
-# 1. MCP server
-go mod tidy && go build -o bin/berth-mcp ./cmd/berth-mcp
+# 1. MCP server 與 CLI
+go mod tidy && go build -o bin/berth-mcp ./cmd/berth-mcp && go build -o bin/berth ./cmd/berth
 
 # 2. zbpack helper（獨立 module，第一次會下載 zbpack、BuildKit 等依賴，需要幾分鐘）
 (cd tools/zbpack-json && go get github.com/zeabur/zbpack@latest && go mod tidy && go build -o ../../bin/zbpack-json .)
@@ -77,6 +79,26 @@ claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
 }
 ```
 
+## CLI 與 herdr 桌面版
+
+`bin/berth` 是給人（和其他 app）用的小指令，只做 agent 以外也需要的事：
+
+```bash
+bin/berth status [--project P] [--json]       # 按專案列出部署的服務，標出程式碼是否比部署的版本新
+bin/berth redeploy [--detach] [--json] P S    # 重新部署；--detach 在背景跑，進度寫在 ~/.berth/P/S.redeploy.json
+```
+
+`integrations/herdr-app/berth/` 是 herdr 桌面版的 mod：按專案分組、顯示「source changed / up to date」、一鍵重新部署。
+啟停、log、shell 交給既有的 Docker mod，這裡不重複做。安裝：
+
+```bash
+ln -s ~/andrewyang/berth/integrations/herdr-app/berth ~/.config/herdr-app/mods/berth
+herdr-app check ~/.config/herdr-app/mods/berth
+# 在 ~/.config/herdr-app/keys.json 的 global 加上 "cmd-shift-b": "mod.open:berth"
+```
+
+mod 用 `~/andrewyang/berth/bin/berth`，路徑不同的話改 `main.js` 開頭的 `BERTH`。
+
 ## 試跑範例
 
 `examples/guestbook` 是刻意不附 Dockerfile 的三服務專案（Vite 前端、Express API、Postgres）。接好 MCP 後，對 agent 說：
@@ -91,7 +113,7 @@ claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
 |---|---|---|
 | `BERTH_HTTP_PORT` | `80` | 本機反向代理的 port |
 | `BERTH_DOMAIN` | `localhost` | 網址後綴 |
-| `BERTH_STATE_DIR` | `~/.berth` | 存 Dockerfile 的位置 |
+| `BERTH_STATE_DIR` | `~/.berth` | 存 Dockerfile 與 CLI 重新部署進度的位置 |
 | `BERTH_ZBPACK_JSON` | `bin/zbpack-json` | helper 路徑 |
 | `BERTH_DOCKER` | 自動尋找 | docker CLI 路徑 |
 
@@ -99,4 +121,6 @@ claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
 
 - 只部署到本機 Docker；遠端機器之後用 `docker context` 或 SSH 擴充
 - 前端 build 時變數會寫進 image 的 ENV，不要放密鑰
+- 專案自己的 build 步驟（例如先產生要 COPY 的檔案）berth 不會代跑，重新部署前要自己先跑
+- 「程式碼是否有變更」看的是整個 build 目錄，沒被 COPY 進 image 的檔案（例如文件）改了也會算有變更
 - 還沒接 zbplan（AI 修 Dockerfile）；目前由呼叫 MCP 的 agent 自己讀 log、改 Dockerfile 後重試

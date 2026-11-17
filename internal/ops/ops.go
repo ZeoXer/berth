@@ -1095,6 +1095,13 @@ func Destroy(ctx context.Context, project, svc string, removeData bool) (Destroy
 		}
 		res.RemovedFiles = append(res.RemovedFiles, f)
 	}
+	// The berth CLI's redeploy progress is not data: it goes with the service.
+	progress, _ := filepath.Glob(filepath.Join(stateDir(project), "*.redeploy.json"))
+	for _, f := range progress {
+		if svc == "" || filepath.Base(f) == svc+".redeploy.json" {
+			_ = os.Remove(f)
+		}
+	}
 	if svc == "" && removeData {
 		_ = os.Remove(stateDir(project)) // only succeeds once the directory is empty
 	}

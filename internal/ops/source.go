@@ -326,3 +326,7 @@ func Redeploy(ctx context.Context, project, svc string) (RedeployResult, error) 
 	res.Run, res.OK = &run, err == nil && run.OK
 	return res, err
 }
+
+// StateDir is where berth keeps a project's files (saved Dockerfiles and the
+// berth CLI's redeploy progress).
+func StateDir(project string) string { return stateDir(project) }
