@@ -332,6 +332,7 @@ type BuildResult struct {
 	Platform         string            `json:"platform,omitempty"`
 	Log              string            `json:"log" jsonschema:"tail of the build log"`
 	Hint             string            `json:"hint,omitempty"`
+	Warnings         []string          `json:"warnings,omitempty"`
 	DurationSeconds  float64           `json:"duration_seconds"`
 }
 
@@ -472,10 +473,24 @@ func BuildService(ctx context.Context, o BuildOptions) (BuildResult, error) {
 	if err := os.WriteFile(res.DockerfilePath, []byte(dockerfile), 0o644); err != nil {
 		return res, err
 	}
+	if res.DockerfileSource == "override" {
+		// Kept as given (before build_env injection) so Redeploy can reuse it.
+		if err := os.WriteFile(overrideDockerfilePath(o.Project, o.Service), []byte(o.Dockerfile), 0o644); err != nil {
+			return res, err
+		}
+	}
 
 	tag := imageTag(o.Project, o.Service)
 	args := []string{"build", "--progress", "plain", "-t", tag, "-f", res.DockerfilePath,
 		"--label", labelProject + "=" + o.Project, "--label", labelService + "=" + o.Service}
+	snap, snapErr := snapshotSource(ctx, abs)
+	if snapErr != nil {
+		res.Warnings = append(res.Warnings, "could not fingerprint the source, so get_status cannot tell when it changes: "+snapErr.Error())
+	}
+	labels := buildLabels(abs, res.DockerfileSource, o, snap, start)
+	for _, k := range sortedKeys(labels) {
+		args = append(args, "--label", k+"="+labels[k])
+	}
 	if o.Platform != "" {
 		args = append(args, "--platform", o.Platform)
 	}
@@ -900,6 +915,9 @@ type ServiceStatus struct {
 	HealthPath string   `json:"health_path,omitempty"`
 	EnvKeys    []string `json:"env_keys,omitempty" jsonschema:"names of the environment variables set through berth; values are not shown"`
 	Volumes    []string `json:"volumes,omitempty"`
+	Project    string   `json:"project"`
+	// Source is set for app services built by build_service.
+	Source *DeployedSource `json:"source,omitempty" jsonschema:"where the deployed image was built from and whether those files changed since"`
 }
 
 // Status lists the services of a project, or of all projects when project is "".
@@ -920,11 +938,15 @@ func Status(ctx context.Context, project string) ([]ServiceStatus, error) {
 		return nil, err
 	}
 	out := make([]ServiceStatus, 0, len(entries))
+	snapshots := map[string]snapshotResult{}
 	for _, e := range entries {
 		l := dockercli.ParseLabels(e.Labels)
 		s := ServiceStatus{
 			Service: l[labelService], Kind: l[labelKind], Container: e.Names, Image: e.Image,
-			State: e.State, Status: e.Status, DBType: l[labelDBType],
+			State: e.State, Status: e.Status, DBType: l[labelDBType], Project: l[labelProject],
+		}
+		if s.Kind == "app" {
+			s.Source = sourceStatus(ctx, l, snapshots)
 		}
 		if project == "" {
 			s.Service = l[labelProject] + "/" + l[labelService]
@@ -1060,7 +1082,7 @@ func Destroy(ctx context.Context, project, svc string, removeData bool) (Destroy
 
 	files, _ := filepath.Glob(filepath.Join(stateDir(project), "*.Dockerfile"))
 	for _, f := range files {
-		if svc != "" && filepath.Base(f) != svc+".Dockerfile" {
+		if b := filepath.Base(f); svc != "" && b != svc+".Dockerfile" && b != svc+".override.Dockerfile" {
 			continue
 		}
 		if !removeData {

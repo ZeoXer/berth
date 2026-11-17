@@ -34,6 +34,8 @@ Recommended order:
 7. If run_service reports an unhealthy service, read its log (get_logs) and fix env vars, ports or the database connection.
 8. Finish with get_status and give the user the public URLs.
 
+Shipping code changes: restarting a container does not pick them up, because the code is copied into the image at build time. Call redeploy_service with project and service: it rebuilds from the recorded path, Dockerfile and build_env and replaces the container. get_status reports source.state=changed for services whose files changed since their deployed build. If the project has its own build step that writes files the image copies (e.g. a static site generator whose output is committed), run it first.
+
 Redeploying: run_service keeps every setting of the previous container that you do not pass again (env vars, port, public, health_path, volumes) and lists them in carried_over, so to ship a new image you normally pass only project and service. Use unset_env to drop a variable. Secrets that were generated earlier are kept this way; do not generate new ones on a redeploy.
 
 Files an app writes (SQLite databases, uploads, local Cloudflare D1/KV state) are lost when its container is recreated unless that directory is a volume: pass volumes, e.g. {"/app/data": "data"}.
@@ -123,6 +125,11 @@ type runIn struct {
 	Platform   string            `json:"platform,omitempty" jsonschema:"platform of the image, if it was built for another architecture"`
 }
 
+type redeployIn struct {
+	Project string `json:"project"`
+	Service string `json:"service"`
+}
+
 type serviceIn struct {
 	Project string `json:"project"`
 	Service string `json:"service,omitempty" jsonschema:"service name; empty means every service of the project"`
@@ -202,6 +209,15 @@ func registerTools(s *mcp.Server) {
 			UnsetEnv: in.UnsetEnv, EnvFile: in.EnvFile, Volumes: in.Volumes,
 			Port: in.Port, Public: in.Public, HealthPath: in.HealthPath, Platform: in.Platform,
 		})
+		return nil, res, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "redeploy_service",
+		Description: "Ship source changes of a deployed app service: rebuild it from the path, Dockerfile and build_env its current image was built with, then replace the container keeping every runtime setting (like run_service with only project and service). get_status shows source.state=changed when there is something to ship. If the build fails the running container is left as it was.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in redeployIn) (*mcp.CallToolResult, ops.RedeployResult, error) {
+		res, err := ops.Redeploy(ctx, in.Project, in.Service)
 		return nil, res, err
 	})
 
