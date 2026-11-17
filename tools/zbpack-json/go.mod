@@ -1,4 +1,4 @@
-module github.com/andrewyang/deployer/tools/zbpack-json
+module github.com/andrewyang/berth/tools/zbpack-json
 
 go 1.25.5
 

@@ -23,12 +23,12 @@ type Plan struct {
 }
 
 // ErrHelperMissing means the zbpack-json binary could not be found.
-var ErrHelperMissing = errors.New("zbpack-json helper not found: build it with `make` (see README) or set DEPLOYER_ZBPACK_JSON")
+var ErrHelperMissing = errors.New("zbpack-json helper not found: build it with `make` (see README) or set BERTH_ZBPACK_JSON")
 
-// HelperPath locates the zbpack-json binary: $DEPLOYER_ZBPACK_JSON, then next
+// HelperPath locates the zbpack-json binary: $BERTH_ZBPACK_JSON, then next
 // to the running executable, then $PATH.
 func HelperPath() (string, error) {
-	if p := os.Getenv("DEPLOYER_ZBPACK_JSON"); p != "" {
+	if p := os.Getenv("BERTH_ZBPACK_JSON"); p != "" {
 		return p, nil
 	}
 	if exe, err := os.Executable(); err == nil {

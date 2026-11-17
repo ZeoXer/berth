@@ -1,8 +1,8 @@
-// Package ops implements the deployer's operations on top of the docker CLI.
+// Package ops implements berth's operations on top of the docker CLI.
 //
 // Docker itself is the source of truth: every container, network and volume
-// the deployer creates carries labels (deployer.project, deployer.service,
-// deployer.kind), so status is always read back from Docker instead of a
+// berth creates carries labels (berth.project, berth.service,
+// berth.kind), so status is always read back from Docker instead of a
 // separate state file that could drift.
 package ops
 
@@ -24,18 +24,18 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/andrewyang/deployer/internal/analyze"
-	"github.com/andrewyang/deployer/internal/dockercli"
-	"github.com/andrewyang/deployer/internal/zbpack"
+	"github.com/andrewyang/berth/internal/analyze"
+	"github.com/andrewyang/berth/internal/dockercli"
+	"github.com/andrewyang/berth/internal/zbpack"
 )
 
 const (
-	labelProject = "deployer.project"
-	labelService = "deployer.service"
-	labelKind    = "deployer.kind"
-	labelDBType  = "deployer.dbtype"
+	labelProject = "berth.project"
+	labelService = "berth.service"
+	labelKind    = "berth.kind"
+	labelDBType  = "berth.dbtype"
 
-	proxyName  = "deployer-traefik"
+	proxyName  = "berth-traefik"
 	proxyImage = "traefik:v3"
 
 	maxLogBytes        = 12 * 1024
@@ -44,7 +44,7 @@ const (
 
 // HTTPPort is the host port the local reverse proxy listens on.
 func HTTPPort() int {
-	if v := os.Getenv("DEPLOYER_HTTP_PORT"); v != "" {
+	if v := os.Getenv("BERTH_HTTP_PORT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
@@ -54,31 +54,31 @@ func HTTPPort() int {
 
 // Domain is the suffix used for local service URLs: <service>.<project>.<Domain>.
 func Domain() string {
-	if v := os.Getenv("DEPLOYER_DOMAIN"); v != "" {
+	if v := os.Getenv("BERTH_DOMAIN"); v != "" {
 		return strings.Trim(v, ".")
 	}
 	return "localhost"
 }
 
 func stateDir(project string) string {
-	base := os.Getenv("DEPLOYER_STATE_DIR")
+	base := os.Getenv("BERTH_STATE_DIR")
 	if base == "" {
 		home, _ := os.UserHomeDir()
-		base = filepath.Join(home, ".deployer")
+		base = filepath.Join(home, ".berth")
 	}
 	return filepath.Join(base, project)
 }
 
-func networkName(project string) string { return "deployer-" + project }
+func networkName(project string) string { return "berth-" + project }
 
 // Names join project and service with "--". Sanitize never lets a name contain
 // "--", so different (project, service) pairs can never map to the same name.
 func containerName(project, svc string) string { return project + "--" + svc }
-func imageTag(project, svc string) string      { return "deployer/" + project + "--" + svc + ":latest" }
+func imageTag(project, svc string) string      { return "berth/" + project + "--" + svc + ":latest" }
 func volumeName(project, svc, name string) string {
 	return volumePrefix(project, svc) + name
 }
-func volumePrefix(project, svc string) string { return "deployer-" + project + "--" + svc + "--" }
+func volumePrefix(project, svc string) string { return "berth-" + project + "--" + svc + "--" }
 func routerName(project, svc string) string   { return project + "--" + svc }
 
 // ServiceURL is the public local URL of a service routed by the proxy.
@@ -223,7 +223,7 @@ func CreateDatabase(ctx context.Context, project, svc, dbType, dbName string, pu
 		return info, err
 	} else if exists {
 		if st.Labels[labelKind] != "database" || !ownedBy(st, project, svc) {
-			return info, fmt.Errorf("container %s exists but is not a deployer database of project %s; pick another service name", name, project)
+			return info, fmt.Errorf("container %s exists but is not a berth database of project %s; pick another service name", name, project)
 		}
 		env := dockercli.EnvMap(st.Env)
 		user, pass := credentialsFromEnv(dbType, env)
@@ -406,7 +406,7 @@ func InjectEnv(dockerfile string, env map[string]string) (string, error) {
 	sort.Strings(keys)
 	esc := dockerfileEscape(dockerfile)
 	var block strings.Builder
-	block.WriteString("# --- injected by deployer (build_env) ---\n")
+	block.WriteString("# --- injected by berth (build_env) ---\n")
 	for _, k := range keys {
 		fmt.Fprintf(&block, "ENV %s=%s\n", k, quoteDockerfile(env[k], esc))
 	}
@@ -560,7 +560,7 @@ func RunService(ctx context.Context, o RunOptions) (RunResult, error) {
 	} else if exists && st.Labels[labelKind] == "database" {
 		return res, fmt.Errorf("%s is a database container; use another service name", name)
 	} else if exists && !ownedBy(st, o.Project, o.Service) {
-		return res, fmt.Errorf("container %s exists but was not created by the deployer for %s/%s; refusing to replace it", name, o.Project, o.Service)
+		return res, fmt.Errorf("container %s exists but was not created by berth for %s/%s; refusing to replace it", name, o.Project, o.Service)
 	} else if exists {
 		c := previousConfig(ctx, st, o.Project, o.Service)
 		prev = &c
@@ -845,7 +845,7 @@ func ensureProxy(ctx context.Context, project string) error {
 	}
 	if !exists {
 		if err := portFree(HTTPPort()); err != nil {
-			return fmt.Errorf("cannot start the local proxy on port %d: %v (set DEPLOYER_HTTP_PORT to another port)", HTTPPort(), err)
+			return fmt.Errorf("cannot start the local proxy on port %d: %v (set BERTH_HTTP_PORT to another port)", HTTPPort(), err)
 		}
 		_, err := dockercli.Run(ctx, nil,
 			"run", "-d", "--name", proxyName, "--restart", "unless-stopped",
@@ -898,7 +898,7 @@ type ServiceStatus struct {
 	DBType     string   `json:"db_type,omitempty"`
 	Port       int      `json:"port,omitempty"`
 	HealthPath string   `json:"health_path,omitempty"`
-	EnvKeys    []string `json:"env_keys,omitempty" jsonschema:"names of the environment variables set through the deployer; values are not shown"`
+	EnvKeys    []string `json:"env_keys,omitempty" jsonschema:"names of the environment variables set through berth; values are not shown"`
 	Volumes    []string `json:"volumes,omitempty"`
 }
 
@@ -936,7 +936,7 @@ func Status(ctx context.Context, project string) ([]ServiceStatus, error) {
 		s.HealthPath = l[labelHealthPath]
 		s.EnvKeys = strings.Fields(l[labelEnvKeys])
 		for _, m := range strings.Split(e.Mounts, ",") {
-			if m = strings.TrimSpace(m); strings.HasPrefix(m, "deployer-") {
+			if m = strings.TrimSpace(m); strings.HasPrefix(m, "berth-") {
 				s.Volumes = append(s.Volumes, m)
 			}
 		}
@@ -1034,7 +1034,7 @@ func Destroy(ctx context.Context, project, svc string, removeData bool) (Destroy
 	}
 
 	// Volumes were created by `docker run -v` without labels; find them by name.
-	if out, err := dockercli.Run(ctx, nil, "volume", "ls", "-q", "--filter", "name=deployer-"+project+"--"); err == nil {
+	if out, err := dockercli.Run(ctx, nil, "volume", "ls", "-q", "--filter", "name=berth-"+project+"--"); err == nil {
 		for _, vol := range strings.Fields(out.Stdout) {
 			if !volumeBelongs(vol, project, svc) {
 				continue
@@ -1101,10 +1101,10 @@ func volumeBelongs(vol, project, svc string) bool {
 	if svc != "" {
 		return strings.HasPrefix(vol, volumePrefix(project, svc))
 	}
-	return strings.HasPrefix(vol, "deployer-"+project+"--")
+	return strings.HasPrefix(vol, "berth-"+project+"--")
 }
 
-// ownedBy reports whether a container carries the deployer labels of project/svc.
+// ownedBy reports whether a container carries berth labels of project/svc.
 func ownedBy(st dockercli.ContainerState, project, svc string) bool {
 	return st.Labels[labelProject] == project && st.Labels[labelService] == svc
 }

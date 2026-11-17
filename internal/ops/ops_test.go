@@ -146,12 +146,12 @@ func TestVolumeBelongs(t *testing.T) {
 		vol, project, svc string
 		want              bool
 	}{
-		{"deployer-gb--postgres--data", "gb", "", true},
-		{"deployer-gb--postgres--data", "gb", "postgres", true},
-		{"deployer-gb--app--uploads", "gb", "app", true},
-		{"deployer-gb--postgres--data", "gb", "redis", false},
-		{"deployer-gb--app--data", "gb", "ap", false},        // service with a shorter name
-		{"deployer-gb-run--postgres--data", "gb", "", false}, // project with a longer name
+		{"berth-gb--postgres--data", "gb", "", true},
+		{"berth-gb--postgres--data", "gb", "postgres", true},
+		{"berth-gb--app--uploads", "gb", "app", true},
+		{"berth-gb--postgres--data", "gb", "redis", false},
+		{"berth-gb--app--data", "gb", "ap", false},        // service with a shorter name
+		{"berth-gb-run--postgres--data", "gb", "", false}, // project with a longer name
 		{"other-volume", "gb", "", false},
 	}
 	for _, c := range cases {

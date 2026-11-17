@@ -145,7 +145,7 @@ var (
 )
 
 // Sanitize turns s into a lowercase DNS-label-safe name. Runs of dashes are
-// collapsed to one, because the deployer joins project and service names with
+// collapsed to one, because berth joins project and service names with
 // "--" and that must stay unambiguous.
 func Sanitize(s string) string {
 	s = strings.ToLower(s)
@@ -358,7 +358,7 @@ var sourceExt = map[string]bool{
 	".vue": true, ".svelte": true, ".py": true, ".go": true, ".prisma": true,
 }
 
-// Variables every runtime sets or the deployer sets itself; not worth reporting.
+// Variables every runtime sets or berth sets itself; not worth reporting.
 var ignoredEnv = map[string]bool{"NODE_ENV": true, "MODE": true, "DEV": true, "PROD": true, "SSR": true, "BASE_URL": true, "HOME": true, "PATH": true}
 
 const cloudflareHint = "Cloudflare Workers project. It runs on workerd, not plain Node: zbpack's Dockerfile will likely not work. Run it in the container with wrangler/miniflare (e.g. vite preview with the Cloudflare plugin); bindings such as D1, KV or R2 are then local files inside the container; mount their state directory (e.g. .wrangler/state) as a volume in run_service to keep the data across redeploys"

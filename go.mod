@@ -1,4 +1,4 @@
-module github.com/andrewyang/deployer
+module github.com/andrewyang/berth
 
 go 1.24.0
 

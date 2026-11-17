@@ -1,4 +1,4 @@
-"""Minimal MCP stdio client for bin/deployer-mcp.
+"""Minimal MCP stdio client for bin/berth-mcp.
 
 As a library:  from mcp import Client
 From a shell:  python3 -I scripts/e2e/mcp.py <tool> '<json args>' [<tool> '<json args>' ...]
@@ -7,7 +7,7 @@ From a shell:  python3 -I scripts/e2e/mcp.py <tool> '<json args>' [<tool> '<json
 import json, os, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BIN = os.environ.get("DEPLOYER_MCP", os.path.join(ROOT, "bin", "deployer-mcp"))
+BIN = os.environ.get("BERTH_MCP", os.path.join(ROOT, "bin", "berth-mcp"))
 
 
 class ToolError(Exception):
@@ -19,7 +19,7 @@ class Client:
         self.p = subprocess.Popen([cmd or BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.nid = 0
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                "clientInfo": {"name": "deployer-e2e", "version": "0"}})
+                                "clientInfo": {"name": "berth-e2e", "version": "0"}})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def send(self, msg):
@@ -32,7 +32,7 @@ class Client:
         while True:  # skip notifications until our response arrives
             line = self.p.stdout.readline()
             if not line:
-                raise ToolError("deployer-mcp exited")
+                raise ToolError("berth-mcp exited")
             r = json.loads(line)
             if r.get("id") == self.nid:
                 if "error" in r:

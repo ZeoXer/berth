@@ -1,13 +1,13 @@
-"""End-to-end test: drive bin/deployer-mcp over stdio the way an agent would.
+"""End-to-end test: drive bin/berth-mcp over stdio the way an agent would.
 
 Deploys examples/guestbook as project "e2e-guestbook", then checks redeploy
 carry-over, stop/start and destroy. Cleans up afterwards (even on failure)
 unless --keep is given.
 
-    go build -o bin/deployer-mcp ./cmd/deployer-mcp
+    go build -o bin/berth-mcp ./cmd/berth-mcp
     python3 -I scripts/e2e/e2e.py [--no-cache] [--keep]
 
-Needs Docker running and port 80 on 127.0.0.1 free (or already used by deployer-traefik).
+Needs Docker running and port 80 on 127.0.0.1 free (or already used by berth-traefik).
 """
 import json, os, sys, time, urllib.error, urllib.request
 

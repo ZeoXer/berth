@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-// Baked in at build time. The deployer must pass VITE_API_URL when building.
+// Baked in at build time. berth must pass VITE_API_URL when building.
 const API_URL = import.meta.env.VITE_API_URL || ''
 
 export default function App() {

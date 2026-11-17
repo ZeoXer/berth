@@ -1,6 +1,6 @@
 # Guestbook（部署測試用範例）
 
-三個服務，刻意**不附 Dockerfile**，用來測試 deployer 能不能自己判斷、build、串起來：
+三個服務，刻意**不附 Dockerfile**，用來測試 berth 能不能自己判斷、build、串起來：
 
 | 服務 | 技術 | 需要的環境變數 |
 |---|---|---|

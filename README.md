@@ -1,4 +1,4 @@
-# deployer
+# berth
 
 讓 AI agent 透過 MCP 把一個專案（前端、後端、資料庫）部署成本機 Docker 上的 container。
 build 的判斷沿用 Zeabur 開源的 [zbpack](https://github.com/zeabur/zbpack)（MPL-2.0），以函式庫方式引用、未修改其原始碼。
@@ -9,17 +9,17 @@ build 的判斷沿用 Zeabur 開源的 [zbpack](https://github.com/zeabur/zbpack
 AI（Claude Code / Claude Desktop）
   │ MCP（stdio）
   ▼
-bin/deployer-mcp ── docker CLI ──► 本機 Docker（OrbStack）
-  │                                  ├─ deployer-<project>  專案私有網路
+bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
+  │                                  ├─ berth-<project>  專案私有網路
   └─ bin/zbpack-json（zbpack）        ├─ <project>--<service> 服務 container
-                                     ├─ deployer-traefik    反向代理（127.0.0.1:80）
+                                     ├─ berth-traefik    反向代理（127.0.0.1:80）
                                      └─ volume              資料庫資料
 ```
 
 - 服務網址：`http://<service>.<project>.localhost`
 - 同專案的服務用服務名稱互連，例如 `postgres://...@postgres:5432/...`
 - 狀態全部記在 Docker 上（環境變數在 container 設定裡，其餘在 label、volume 上），沒有另外的狀態檔
-- 每次 build 用的 Dockerfile 存在 `~/.deployer/<project>/<service>.Dockerfile`
+- 每次 build 用的 Dockerfile 存在 `~/.berth/<project>/<service>.Dockerfile`
 
 ## MCP 工具
 
@@ -38,16 +38,16 @@ bin/deployer-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 需要 Go 1.25 以上、Docker（OrbStack 或 Docker Desktop）。
 
 ```bash
-cd ~/andrewyang/deployer
+cd ~/andrewyang/berth
 
 # 1. MCP server
-go mod tidy && go build -o bin/deployer-mcp ./cmd/deployer-mcp
+go mod tidy && go build -o bin/berth-mcp ./cmd/berth-mcp
 
 # 2. zbpack helper（獨立 module，第一次會下載 zbpack、BuildKit 等依賴，需要幾分鐘）
 (cd tools/zbpack-json && go get github.com/zeabur/zbpack@latest && go mod tidy && go build -o ../../bin/zbpack-json .)
 
 # 3. 檢查與測試
-bin/deployer-mcp -check
+bin/berth-mcp -check
 go test ./...
 
 # 4. 端對端測試（需要 Docker；實際部署 examples/guestbook 成專案 e2e-guestbook，
@@ -60,7 +60,7 @@ python3 -I scripts/e2e/e2e.py            # --keep 保留部署結果，--no-cach
 ### 接到 Claude Code
 
 ```bash
-claude mcp add deployer -- ~/andrewyang/deployer/bin/deployer-mcp
+claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
 ```
 
 ### 接到 Claude Desktop
@@ -70,8 +70,8 @@ claude mcp add deployer -- ~/andrewyang/deployer/bin/deployer-mcp
 ```json
 {
   "mcpServers": {
-    "deployer": {
-      "command": "/Users/<你>/andrewyang/deployer/bin/deployer-mcp"
+    "berth": {
+      "command": "/Users/<你>/andrewyang/berth/bin/berth-mcp"
     }
   }
 }
@@ -81,7 +81,7 @@ claude mcp add deployer -- ~/andrewyang/deployer/bin/deployer-mcp
 
 `examples/guestbook` 是刻意不附 Dockerfile 的三服務專案（Vite 前端、Express API、Postgres）。接好 MCP 後，對 agent 說：
 
-> 把 ~/andrewyang/deployer/examples/guestbook 部署到本機，專案名稱 guestbook
+> 把 ~/andrewyang/berth/examples/guestbook 部署到本機，專案名稱 guestbook
 
 預期 agent 會：分析 → 建 postgres → build 並啟動 api（帶 `DATABASE_URL`）→ 以 api 的網址當 `VITE_API_URL` build 前端 → 啟動 web → 給你 `http://web.guestbook.localhost`。
 
@@ -89,11 +89,11 @@ claude mcp add deployer -- ~/andrewyang/deployer/bin/deployer-mcp
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
-| `DEPLOYER_HTTP_PORT` | `80` | 本機反向代理的 port |
-| `DEPLOYER_DOMAIN` | `localhost` | 網址後綴 |
-| `DEPLOYER_STATE_DIR` | `~/.deployer` | 存 Dockerfile 的位置 |
-| `DEPLOYER_ZBPACK_JSON` | `bin/zbpack-json` | helper 路徑 |
-| `DEPLOYER_DOCKER` | 自動尋找 | docker CLI 路徑 |
+| `BERTH_HTTP_PORT` | `80` | 本機反向代理的 port |
+| `BERTH_DOMAIN` | `localhost` | 網址後綴 |
+| `BERTH_STATE_DIR` | `~/.berth` | 存 Dockerfile 的位置 |
+| `BERTH_ZBPACK_JSON` | `bin/zbpack-json` | helper 路徑 |
+| `BERTH_DOCKER` | 自動尋找 | docker CLI 路徑 |
 
 ## 目前的限制（v0.1）
 

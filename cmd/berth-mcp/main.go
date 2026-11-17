@@ -1,4 +1,4 @@
-// deployer-mcp is an MCP server (stdio) that lets an AI agent deploy a
+// berth-mcp is an MCP server (stdio) that lets an AI agent deploy a
 // project's services as containers on the local Docker engine.
 package main
 
@@ -14,10 +14,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/andrewyang/deployer/internal/analyze"
-	"github.com/andrewyang/deployer/internal/dockercli"
-	"github.com/andrewyang/deployer/internal/ops"
-	"github.com/andrewyang/deployer/internal/zbpack"
+	"github.com/andrewyang/berth/internal/analyze"
+	"github.com/andrewyang/berth/internal/dockercli"
+	"github.com/andrewyang/berth/internal/ops"
+	"github.com/andrewyang/berth/internal/zbpack"
 )
 
 const version = "0.1.0"
@@ -57,7 +57,7 @@ func main() {
 	// stdout carries the MCP protocol; logs go to stderr.
 	log.SetOutput(os.Stderr)
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "deployer", Version: version}, &mcp.ServerOptions{Instructions: instructions})
+	server := mcp.NewServer(&mcp.Implementation{Name: "berth", Version: version}, &mcp.ServerOptions{Instructions: instructions})
 	registerTools(server)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)

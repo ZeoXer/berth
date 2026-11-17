@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/andrewyang/deployer/internal/analyze"
-	"github.com/andrewyang/deployer/internal/dockercli"
+	"github.com/andrewyang/berth/internal/analyze"
+	"github.com/andrewyang/berth/internal/dockercli"
 )
 
 // A service's settings are not kept in a separate state file. They live on its
@@ -20,10 +20,10 @@ import (
 // mounts. run_service reads them back from the old container before replacing
 // it, so a redeploy keeps whatever the caller does not pass again.
 const (
-	labelEnvKeys    = "deployer.env-keys" // space-separated names of the env vars set through the deployer
-	labelPort       = "deployer.port"
-	labelPublic     = "deployer.public"
-	labelHealthPath = "deployer.health-path"
+	labelEnvKeys    = "berth.env-keys" // space-separated names of the env vars set through berth
+	labelPort       = "berth.port"
+	labelPublic     = "berth.public"
+	labelHealthPath = "berth.health-path"
 )
 
 // serviceConfig is the part of an app service's setup that survives a redeploy.
@@ -47,7 +47,7 @@ func previousConfig(ctx context.Context, st dockercli.ContainerState, project, s
 	if v, ok := st.Labels[labelEnvKeys]; ok {
 		keys = strings.Fields(v)
 	} else if imgEnv, err := dockercli.ImageEnv(ctx, st.ImageID); err == nil {
-		// Containers from before the label existed: the variables the deployer
+		// Containers from before the label existed: the variables berth
 		// set are the ones the image does not set itself.
 		keys = userEnvKeys(env, dockercli.EnvMap(imgEnv), cfg.Port)
 	}
@@ -67,7 +67,7 @@ func previousConfig(ctx context.Context, st dockercli.ContainerState, project, s
 }
 
 // userEnvKeys returns the variables of a container's env that its image does
-// not set. PORT is skipped when it is the value the deployer adds by default.
+// not set. PORT is skipped when it is the value berth adds by default.
 func userEnvKeys(containerEnv, imageEnv map[string]string, port int) []string {
 	var keys []string
 	for k, v := range containerEnv {

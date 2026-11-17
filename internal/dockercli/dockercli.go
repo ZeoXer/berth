@@ -1,6 +1,6 @@
 // Package dockercli is a thin wrapper around the docker CLI.
 //
-// The deployer shells out to `docker` instead of using the Docker SDK so the
+// berth shells out to `docker` instead of using the Docker SDK so the
 // same code works against any Docker-compatible engine (Docker Desktop,
 // OrbStack, a remote host through DOCKER_HOST or `docker context`).
 package dockercli
@@ -21,7 +21,7 @@ import (
 // Claude Desktop) often get a minimal PATH, so common install locations are
 // tried as well.
 func dockerBin() string {
-	if p := os.Getenv("DEPLOYER_DOCKER"); p != "" {
+	if p := os.Getenv("BERTH_DOCKER"); p != "" {
 		return p
 	}
 	if p, err := exec.LookPath("docker"); err == nil {
@@ -125,7 +125,7 @@ func ConnectNetwork(ctx context.Context, network, container string) error {
 	return err
 }
 
-// ContainerState is the subset of `docker inspect` the deployer uses.
+// ContainerState is the subset of `docker inspect` berth uses.
 type ContainerState struct {
 	Name    string
 	Image   string // image reference the container was created from
