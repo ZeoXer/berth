@@ -16,7 +16,6 @@ import { exec, theme, props, closeOverlay, notify, home, checking } from "herdr"
 const BERTH = () => `${home()}/andrewyang/berth/bin/berth`;
 const ROW = 34;
 const HEAD = 30;
-const LIST_MAX = 420;
 const POLL_MS = 3000;
 
 export default class Berth extends View {
@@ -226,14 +225,13 @@ export default class Berth extends View {
           i++;
         }
       }
-      const height = Math.min(LIST_MAX, this.projects.length * HEAD + rows.length * (ROW + 6));
-      body = v_flex().id("b-list").h(height).min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(children);
+      body = v_flex().id("b-list").size_full().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(children);
     }
 
     return v_flex()
       .id("berth")
       .track_focus(this.handle)
-      .w_full().min_h(0).p(18).gap(10).bg(t.popover).text_size(13)
+      .w_full().h(240).p(18).gap(10).bg(t.popover).text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key;
         const ctrl = e.modifiers.platform || e.modifiers.control;
@@ -253,7 +251,7 @@ export default class Berth extends View {
           .child(div().id("b-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
             .hover((st) => st.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")),
       )
-      .child(body)
+      .child(v_flex().flex_1().min_h(0).child(body))
       .child(
         h_flex().items_center().gap(10).pt(4).border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
           .child(div().flex_1().truncate().when(!!this.message, (d) => d.text_color(msgColor[this.message.level])).child(
