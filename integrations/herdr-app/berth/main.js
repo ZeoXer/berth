@@ -1,7 +1,8 @@
 // berth: a popup (⌘⇧B) listing what berth has deployed, grouped by project,
 // with whether each app's source changed since its deployed build. ⌘R (or the
 // Redeploy button) rebuilds the selected app from its recorded source and
-// replaces its container, keeping its settings. Enter opens its URL. Esc closes.
+// replaces its container, keeping its settings. Enter, a double-click or the
+// Open button opens its URL. Esc closes.
 //
 // Start, stop, logs and shells are the Docker mods' job (⌘⇧D); this only does
 // what Docker can't know: which deployment is behind its source.
@@ -16,6 +17,9 @@ import { exec, theme, props, closeOverlay, notify, home, checking } from "herdr"
 const BERTH = () => `${home()}/andrewyang/berth/bin/berth`;
 const ROW = 34;
 const HEAD = 30;
+const CHROME = 100; // padding, title row and footer around the list
+const MIN_H = 200;
+const MAX_H = 560; // the overlay itself is capped at 80% of the window (mod.json)
 const POLL_MS = 3000;
 
 export default class Berth extends View {
@@ -79,6 +83,12 @@ export default class Berth extends View {
     const out = [];
     for (const p of this.projects ?? []) for (const s of p.services) out.push({ project: p.name, s });
     return out;
+  }
+
+  // The first row of the project that row `i` belongs to.
+  firstOf(i) {
+    const rows = this.rows();
+    return rows.find((r) => r.project === rows[i].project);
   }
 
   close() {
@@ -190,6 +200,8 @@ export default class Berth extends View {
             .child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
             .child(div().flex_none().text_size(11.5).text_color(t.working).child("Redeploying…")))
           .when(!running, (el) => el.child(this.badge(t, s)))
+          .when(on && !!s.public_url, (el) =>
+            el.child(this.button(t, "b-open", "Open", (cx) => this.openURL(row, cx))))
           .when(on && this.canRedeploy(s), (el) =>
             el.child(this.button(t, "b-redeploy", "Redeploy", (cx) => this.redeploy(row, cx)))),
       )
@@ -204,6 +216,7 @@ export default class Berth extends View {
     const msgColor = { info: t.muted, ok: t.ansi2, error: t.ansi1 };
 
     let body;
+    let listH = 0;
     if (this.error) {
       body = div().px(10).py(12).text_color(t.ansi1).child(`berth isn't reachable: ${this.error}`);
     } else if (this.projects === null) {
@@ -212,6 +225,7 @@ export default class Berth extends View {
       body = div().px(10).py(12).text_color(t.dim).child("Nothing deployed with berth.");
     } else {
       const children = [];
+      this.childOf = []; // row index -> child index in the list (project headers are children too)
       let i = 0;
       for (const p of this.projects) {
         const changed = p.services.filter((s) => s.source?.state === "changed").length;
@@ -220,8 +234,11 @@ export default class Berth extends View {
             .child(div().text_size(11.5).font_semibold().text_color(t.muted).child(p.name))
             .when(changed > 0, (el) => el.child(div().text_size(10.5).text_color(t.ansi3).child(`${changed} changed`))),
         );
+        listH += HEAD;
         for (const _s of p.services) {
+          this.childOf[i] = children.length;
           children.push(this.serviceRow(t, rows[i], i, sel));
+          listH += ROW + 2 + (this.detail(t, rows[i].s) ? 16 : 0);
           i++;
         }
       }
@@ -231,14 +248,18 @@ export default class Berth extends View {
     return v_flex()
       .id("berth")
       .track_focus(this.handle)
-      .w_full().h(240).p(18).gap(10).bg(t.popover).text_size(13)
+      // As tall as the list needs (between MIN_H and MAX_H); longer lists scroll
+      .w_full().h(Math.max(MIN_H, Math.min(MAX_H, listH + CHROME))).p(18).gap(10).bg(t.popover).text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key;
         const ctrl = e.modifiers.platform || e.modifiers.control;
         if (k === "escape") return this.close();
-        if (k === "down" && rows.length) this.at = (this.at + 1) % rows.length;
-        else if (k === "up" && rows.length) this.at = (this.at + rows.length - 1) % rows.length;
-        else if (k === "enter") this.openURL(sel, cx);
+        if ((k === "down" || k === "up") && rows.length) {
+          this.at = (this.at + (k === "down" ? 1 : rows.length - 1)) % rows.length;
+          // keep the selection in view; reveal the project header above a project's first row
+          const c = this.childOf?.[this.at];
+          if (c !== undefined) this.scroll.scroll_to_item(this.rows()[this.at] === this.firstOf(this.at) ? c - 1 : c);
+        } else if (k === "enter") this.openURL(sel, cx);
         else if (ctrl && k === "r") this.redeploy(sel, cx);
         else return;
         cx.stop_propagation();
