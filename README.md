@@ -41,7 +41,28 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 
 ## 安裝
 
-需要 Go 1.25 以上、Docker（OrbStack 或 Docker Desktop）。
+需要 Docker（OrbStack 或 Docker Desktop）和 git。
+
+### 用打包好的版本（不用裝 Go）
+
+`scripts/release.sh` 會在 `dist/` 產生各平台的壓縮檔（Windows amd64、macOS arm64、Linux amd64），裡面是 `berth`、`berth-mcp`、`zbpack-json` 三個執行檔。三個要放在同一個資料夾，`berth-mcp` 會在自己旁邊找 `zbpack-json`。
+
+```bash
+scripts/release.sh                 # 全部平台
+scripts/release.sh windows/amd64   # 只打包 Windows
+```
+
+解開後執行 `berth-mcp -check` 確認找得到 Docker 和 `zbpack-json`，再照下面「接到 Claude Code」設定 MCP，路徑換成解開的位置。
+
+Windows 注意：
+- 用 Docker Desktop（WSL2 backend）。proxy 佔 `127.0.0.1:80`，被 IIS 等佔走時設環境變數 `BERTH_HTTP_PORT`（例如 `8080`）
+- `*.localhost` 網址在 Chrome、Edge 可以直接開
+- Cloudflare token 存在 Windows 認證管理員（`berth token set`）
+- 狀態放在 `%USERPROFILE%\.berth`
+
+### 從原始碼編譯
+
+需要 Go 1.25 以上。
 
 ```bash
 cd ~/andrewyang/berth

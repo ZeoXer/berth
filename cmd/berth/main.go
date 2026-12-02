@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -358,14 +357,6 @@ func writeState(project, svc string, st redeployState) error {
 	return os.Rename(tmp, statePath(project, svc))
 }
 
-func alive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
 func redeploy(args []string) error {
 	fs := flag.NewFlagSet("redeploy", flag.ExitOnError)
 	detach := fs.Bool("detach", false, "run in the background and return at once; follow it with `berth status`")
@@ -388,7 +379,7 @@ func redeploy(args []string) error {
 			return err
 		}
 		cmd := exec.Command(exe, "redeploy", project, svc)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives whoever started it
+		detachProcess(cmd) // outlives whoever started it
 		if err := cmd.Start(); err != nil {
 			return err
 		}
