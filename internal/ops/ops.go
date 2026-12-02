@@ -1110,7 +1110,7 @@ func Status(ctx context.Context, project string) ([]ServiceStatus, error) {
 			s.PublicURL = ServiceURL(l[labelProject], l[labelService])
 		}
 		if p, ok := published[l[labelProject]+"/"+l[labelService]]; ok {
-			s.InternetURL, s.Access = "https://"+p.Host, p.Access
+			s.InternetURL, s.Access = p.URL, p.Access
 		}
 		s.Port, _ = strconv.Atoi(l[labelPort])
 		s.HealthPath = l[labelHealthPath]

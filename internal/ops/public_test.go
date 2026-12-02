@@ -98,8 +98,8 @@ func TestFrontendURLRewrites(t *testing.T) {
 	if refs := localRefs(env, "shop", "api"); !reflect.DeepEqual(refs, []string{"auth"}) {
 		t.Fatalf("localRefs without self = %v", refs)
 	}
-	hosts := map[string]string{"api": "api-shop.example.com"} // auth not published
-	pub := toInternet(env, "shop", hosts)
+	urls := map[string]string{"api": "https://api-shop.example.com"} // auth not published
+	pub := toInternet(env, "shop", urls)
 	if pub["VITE_API_URL"] != "https://api-shop.example.com" || pub["VITE_AUTH_URL"] != env["VITE_AUTH_URL"] ||
 		pub["VITE_OTHER"] != env["VITE_OTHER"] || pub["VITE_TITLE"] != "Shop" {
 		t.Fatalf("toInternet = %v", pub)
@@ -108,11 +108,55 @@ func TestFrontendURLRewrites(t *testing.T) {
 		{Project: "shop", Service: "api", Host: "api-shop.example.com"},
 		{Project: "blog", Service: "api", Host: "api-blog.example.com"},
 	}}
-	if refs := internetRefs(pub, "shop", rec); !reflect.DeepEqual(refs, []string{"api"}) {
+	refs := internetRefs(pub, "shop", rec)
+	if want := []serviceURL{{"api", "https://api-shop.example.com"}}; !reflect.DeepEqual(refs, want) {
 		t.Fatalf("internetRefs = %v", refs)
 	}
-	if back := toLocal(pub, "shop", hosts); !reflect.DeepEqual(back, env) {
+	if back := toLocal(pub, "shop", refs); !reflect.DeepEqual(back, env) {
 		t.Fatalf("toLocal = %v, want %v", back, env)
+	}
+}
+
+func TestMountedBackendURLs(t *testing.T) {
+	t.Setenv("BERTH_DOMAIN", "")
+	env := map[string]string{
+		"VITE_API_URL":  "http://api.shop.localhost/v1",
+		"VITE_AUTH_URL": "http://auth.shop.localhost",
+	}
+	pub := toInternet(env, "shop", map[string]string{
+		"api":  "https://shop.example.com/_berth/api",
+		"auth": "https://auth-shop.example.com",
+	})
+	if pub["VITE_API_URL"] != "https://shop.example.com/_berth/api/v1" || pub["VITE_AUTH_URL"] != "https://auth-shop.example.com" {
+		t.Fatalf("toInternet = %v", pub)
+	}
+	rec := publicRecord{Services: []publicService{
+		{Project: "shop", Service: "web", Host: "shop.example.com", Mounts: []publicMount{{"api", "/_berth/api"}}},
+		{Project: "shop", Service: "auth", Host: "auth-shop.example.com"},
+	}}
+	// The mount counts as api, not as web (whose host it is under).
+	refs := internetRefs(pub, "shop", rec)
+	want := []serviceURL{{"api", "https://shop.example.com/_berth/api"}, {"auth", "https://auth-shop.example.com"}}
+	if !reflect.DeepEqual(refs, want) {
+		t.Fatalf("internetRefs = %v", refs)
+	}
+	if back := toLocal(pub, "shop", refs); !reflect.DeepEqual(back, env) {
+		t.Fatalf("toLocal = %v, want %v", back, env)
+	}
+}
+
+func TestDynamicConfigMounts(t *testing.T) {
+	got := dynamicConfig([]publicService{
+		{Project: "shop", Service: "web", Host: "shop.example.com", Mounts: []publicMount{{"api", "/_berth/api"}}},
+	})
+	want := "# Written by berth: routes for services published through Cloudflare.\n" +
+		"http:\n  routers:\n" +
+		"    public-shop--web:\n      rule: \"Host(`shop.example.com`)\"\n      entryPoints: [web]\n      service: \"shop--web@docker\"\n" +
+		"    public-shop--web--api:\n      rule: \"Host(`shop.example.com`) && PathPrefix(`/_berth/api`)\"\n      entryPoints: [web]\n" +
+		"      middlewares: [\"public-shop--web--api\"]\n      service: \"shop--api@docker\"\n" +
+		"  middlewares:\n    public-shop--web--api:\n      stripPrefix:\n        prefixes: [\"/_berth/api\"]\n"
+	if got != want {
+		t.Fatalf("dynamicConfig =\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -146,6 +190,13 @@ func TestPublicRecordRoundTrip(t *testing.T) {
 	}
 	if m := publishedByService(); m["a/web"].Access != "admin" {
 		t.Fatalf("publishedByService = %+v", m)
+	}
+	got.Services[0].Mounts = []publicMount{{"api", "/_berth/api"}}
+	if err := savePublic(got); err != nil {
+		t.Fatal(err)
+	}
+	if m := publishedByService(); m["b/api"].URL != "https://b.example.com/_berth/api" || m["b/api"].Access != "public, via web" {
+		t.Fatalf("publishedByService mount = %+v", m["b/api"])
 	}
 }
 

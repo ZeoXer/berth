@@ -42,7 +42,7 @@ Files an app writes (SQLite databases, uploads, local Cloudflare D1/KV state) ar
 
 To pause services use stop_service and start_service: they keep the containers and all settings. destroy removes services and forgets their settings.
 
-Publishing on the internet (through the user's Cloudflare account): expose_service gives a running service an https URL such as https://myapp.example.com, through one shared Cloudflare Tunnel, behind Cloudflare Access. Before calling it, propose a host name to the user and wait for them to confirm it, and ask who may open it (an existing Access policy name, a list of emails, or "public"); never pick either on your own. The service must run with public=true. A frontend whose build_env calls other services through their local URLs needs those services published too: pass backend_hosts (hosts the user confirmed) and backend_access, and berth rebuilds the frontend with the https URLs. unexpose_service takes a service off the internet. The computer must stay on for the URL to work. Needs a Cloudflare API token (the user runs "berth token set" once).
+Publishing on the internet (through the user's Cloudflare account): expose_service gives a running service an https URL such as https://myapp.example.com, through one shared Cloudflare Tunnel, behind Cloudflare Access. Before calling it, propose a host name to the user and wait for them to confirm it, and ask who may open it (an existing Access policy name, a list of emails, or "public"); never pick either on your own. The service must run with public=true. A frontend whose build_env calls other services through their local URLs gets them published with it: by default they are mounted under the frontend's host at /_berth/<service> (same Access login, no CORS), and berth rebuilds the frontend with those URLs. Only if that does not work for the app (its API calls fail after publishing), unexpose the frontend and pass backend_hosts (hosts the user confirmed) and backend_access to give the backends their own hosts. unexpose_service takes a service off the internet. The computer must stay on for the URL to work. Needs a Cloudflare API token (the user runs "berth token set" once).
 
 Service names must be lowercase letters, digits and dashes. Services in one project reach each other by service name (e.g. postgres://...@postgres:5432). destroy deletes containers and images; it keeps database data and saved Dockerfiles unless remove_data is true, and needs the user's confirmation.`
 
@@ -175,8 +175,8 @@ type exposeIn struct {
 	Access        string            `json:"access,omitempty" jsonschema:"name of an existing reusable Cloudflare Access policy, or \"public\" for no login at all; give this or access_emails"`
 	AccessEmails  []string          `json:"access_emails,omitempty" jsonschema:"emails allowed to log in; berth creates a policy for this service"`
 	SetAccessEnv  bool              `json:"set_access_env,omitempty" jsonschema:"also set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD on the service and restart it, for apps that verify Access tokens themselves"`
-	BackendHosts  map[string]string `json:"backend_hosts,omitempty" jsonschema:"for a frontend: service -> host for the services its build_env calls that are not published yet (hosts the user confirmed)"`
-	BackendAccess string            `json:"backend_access,omitempty" jsonschema:"access for those backends: a policy name or \"public\""`
+	BackendHosts  map[string]string `json:"backend_hosts,omitempty" jsonschema:"optional, for a frontend: service -> host, to give some of the services its build_env calls their own host (hosts the user confirmed) instead of mounting them under the frontend's host at /_berth/<service>"`
+	BackendAccess string            `json:"backend_access,omitempty" jsonschema:"access for the backend_hosts backends: a policy name or \"public\" (a browser calling another host sends no Access cookie, so behind Access the calls usually fail)"`
 }
 
 func registerTools(s *mcp.Server) {
@@ -282,7 +282,7 @@ func registerTools(s *mcp.Server) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "expose_service",
-		Description: "Publish a running service on the internet at https://<host> through the shared Cloudflare Tunnel: adds the tunnel route, a DNS record and (unless access is \"public\") a Cloudflare Access application so only allowed people can log in. Propose the host to the user and get their confirmation first, and ask them who may open it. A frontend whose build_env calls unpublished services is refused unless backend_hosts covers them; then berth publishes those first and rebuilds the frontend with their https URLs.",
+		Description: "Publish a running service on the internet at https://<host> through the shared Cloudflare Tunnel: adds the tunnel route, a DNS record and (unless access is \"public\") a Cloudflare Access application so only allowed people can log in. Propose the host to the user and get their confirmation first, and ask them who may open it. Services a frontend's build_env calls are published with it, mounted under its host at /_berth/<service> (or on their own host with backend_hosts), and the frontend is rebuilt with their https URLs.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in exposeIn) (*mcp.CallToolResult, ops.ExposeResult, error) {
 		res, err := ops.Expose(ctx, ops.ExposeOptions{

@@ -35,7 +35,7 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 | `stop_service` / `start_service` | 暫停 / 恢復服務或整個專案，container 和設定都保留 |
 | `get_logs` / `get_status` | 查 log、查狀態（公開的服務會多 `internet_url` 和 `access`） |
 | `setup_tunnel` | 建立（或找到）共用的 Cloudflare Tunnel「berth」，跑 `berth-cloudflared` container |
-| `expose_service` | 把服務公開成 `https://<host>`：tunnel 路由、DNS、Cloudflare Access 應用一次設好。host 和誰能登入都要使用者確認；前端呼叫的後端可以一起公開，並自動用公開網址重 build 前端 |
+| `expose_service` | 把服務公開成 `https://<host>`：tunnel 路由、DNS、Cloudflare Access 應用一次設好。host 和誰能登入都要使用者確認；前端呼叫的後端預設掛在前端網址底下的 `/_berth/<服務名稱>` 一起公開，並自動用公開網址重 build 前端 |
 | `unexpose_service` | 取消公開，Cloudflare 上建的東西全部刪掉；前端會用本機網址重 build 回來 |
 | `destroy` | 移除服務或整個專案的 container、image、網路（公開到網路的服務先取消公開），並清掉沒在用的 build cache（BuildKit 無法區分是哪個專案的 cache，所以會清掉所有專案沒在用的 cache，其他專案下次 build 會慢一點）；資料庫資料和存下來的 Dockerfile 預設保留（`remove_data=true` 才刪）。只剩殘留物（例如只剩 volume）的專案也清得掉 |
 
@@ -116,6 +116,7 @@ mod 用 `~/andrewyang/berth/bin/berth`，路徑不同的話改 `main.js` 開頭�
 - 請求帶著公開的 Host 進到 proxy，proxy 用 `~/.berth/public.json` 產生的路由轉給服務，不經過本機那條加 `[berth]` 標題的路由
 - `access`：現有的 reusable policy 名稱、`access_emails`（berth 幫這個服務建 policy，取消公開時一起刪），或 `public`（不登入）
 - `set_access_env: true` 會在服務上設 `CF_ACCESS_TEAM_DOMAIN`、`CF_ACCESS_AUD`，給自己會驗證 Access JWT 的 app 用；取消公開時拿掉
+- 前端的 `build_env` 有用到其他服務的本機網址（例如 `VITE_API_URL=http://api.guestbook.localhost`）時，那些服務預設掛在前端網址底下：`https://<前端 host>/_berth/<服務名稱>`。proxy 會先去掉這段前綴再轉給後端，所以後端收到的路徑跟原本一樣。前端和 API 是同一個網址、同一個 Access 登入，不會有 CORS 問題，專案也不用改。前提是前端用 `build_env` 的值當開頭、再接上路徑來組網址；如果用 `new URL('/x', base)` 這種寫法，或後端會重新導向到寫死的絕對路徑，就改用 `backend_hosts` 讓後端各自有自己的網址（這時後端若也要登入，瀏覽器跨網址呼叫不會帶 Access cookie，通常要設 `backend_access: public`，靠 API 自己的驗證）
 - 電腦關機，網址就連不到；免費憑證只涵蓋一層子網域，所以 host 要像 `myapp.example.com`，不能是 `a.b.example.com`
 
 ### API token

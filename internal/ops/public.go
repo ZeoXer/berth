@@ -121,7 +121,22 @@ type publicService struct {
 	AccessAUD   string `json:"access_aud,omitempty"`
 	AccessEnv   bool   `json:"access_env,omitempty"` // CF_ACCESS_* were set on the service
 	PublishedAt string `json:"published_at"`
+	// Mounts are backends this frontend calls, reached under its own host
+	// (https://<host>/_berth/<service>), so they share its Access login.
+	Mounts []publicMount `json:"mounts,omitempty"`
 }
+
+// publicMount is a backend served under a frontend's host at Path.
+type publicMount struct {
+	Service string `json:"service"`
+	Path    string `json:"path"`
+}
+
+// mountPrefix is where berth mounts backends under a frontend's host. The
+// proxy strips it, so the backend sees its own paths unchanged.
+const mountPrefix = "/_berth/"
+
+func mountPath(svc string) string { return mountPrefix + svc }
 
 func stateBase() string {
 	if base := os.Getenv("BERTH_STATE_DIR"); base != "" {
@@ -189,15 +204,30 @@ func (r *publicRecord) remove(project, svc string) {
 	r.Services = out
 }
 
-// publishedByService maps "project/service" to what berth published for it.
-func publishedByService() map[string]publicService {
+// publishedURL is how a service is reached on the internet.
+type publishedURL struct {
+	URL    string
+	Access string
+}
+
+// publishedByService maps "project/service" to its internet URL: its own host,
+// or else the frontend host it is mounted under.
+func publishedByService() map[string]publishedURL {
 	r, err := loadPublic()
 	if err != nil {
 		return nil
 	}
-	m := make(map[string]publicService, len(r.Services))
+	m := make(map[string]publishedURL, len(r.Services))
 	for _, s := range r.Services {
-		m[s.Project+"/"+s.Service] = s
+		for _, mt := range s.Mounts {
+			k := s.Project + "/" + mt.Service
+			if _, ok := m[k]; !ok {
+				m[k] = publishedURL{"https://" + s.Host + mt.Path, s.Access + ", via " + s.Service}
+			}
+		}
+	}
+	for _, s := range r.Services {
+		m[s.Project+"/"+s.Service] = publishedURL{"https://" + s.Host, s.Access}
 	}
 	return m
 }
@@ -275,12 +305,28 @@ func dynamicConfig(services []publicService) string {
 		return b.String()
 	}
 	b.WriteString("http:\n  routers:\n")
+	var middlewares strings.Builder
 	for _, s := range sorted {
 		name := routerName(s.Project, s.Service)
 		fmt.Fprintf(&b, "    public-%s:\n", name)
 		fmt.Fprintf(&b, "      rule: \"Host(`%s`)\"\n", s.Host)
 		b.WriteString("      entryPoints: [web]\n")
 		fmt.Fprintf(&b, "      service: \"%s@docker\"\n", name)
+		// Mounted backends: a longer rule, so Traefik tries it before the
+		// frontend's; the prefix is stripped before the request reaches them.
+		for _, mt := range s.Mounts {
+			mname := "public-" + name + "--" + mt.Service
+			fmt.Fprintf(&b, "    %s:\n", mname)
+			fmt.Fprintf(&b, "      rule: \"Host(`%s`) && PathPrefix(`%s`)\"\n", s.Host, mt.Path)
+			b.WriteString("      entryPoints: [web]\n")
+			fmt.Fprintf(&b, "      middlewares: [\"%s\"]\n", mname)
+			fmt.Fprintf(&b, "      service: \"%s@docker\"\n", routerName(s.Project, mt.Service))
+			fmt.Fprintf(&middlewares, "    %s:\n      stripPrefix:\n        prefixes: [\"%s\"]\n", mname, mt.Path)
+		}
+	}
+	if middlewares.Len() > 0 {
+		b.WriteString("  middlewares:\n")
+		b.WriteString(middlewares.String())
 	}
 	return b.String()
 }
@@ -326,15 +372,17 @@ func localRefs(env map[string]string, project, self string) []string {
 	return sortedSet(seen)
 }
 
-// toInternet replaces local URLs of published services with their https URLs.
-func toInternet(env map[string]string, project string, hosts map[string]string) map[string]string {
+// toInternet replaces local URLs of services with their internet URLs
+// (service -> URL, e.g. https://api.example.com or
+// https://app.example.com/_berth/api).
+func toInternet(env map[string]string, project string, urls map[string]string) map[string]string {
 	re := localURLPattern(project)
 	out := make(map[string]string, len(env))
 	for k, v := range env {
 		out[k] = re.ReplaceAllStringFunc(v, func(m string) string {
 			sub := re.FindStringSubmatch(m)
-			if h, ok := hosts[sub[1]]; ok {
-				return "https://" + h
+			if u, ok := urls[sub[1]]; ok {
+				return u
 			}
 			return m
 		})
@@ -342,34 +390,71 @@ func toInternet(env map[string]string, project string, hosts map[string]string) 
 	return out
 }
 
-// toLocal is the reverse of toInternet: https URLs of the given services go
-// back to their local URLs.
-func toLocal(env map[string]string, project string, hosts map[string]string) map[string]string {
+// serviceURL is one internet URL of a service.
+type serviceURL struct{ Service, URL string }
+
+// longestFirst sorts URLs so that a mount (https://app.example.com/_berth/api)
+// is matched before the host it is under (https://app.example.com).
+func longestFirst(urls []serviceURL) []serviceURL {
+	out := append([]serviceURL(nil), urls...)
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i].URL) > len(out[j].URL) })
+	return out
+}
+
+// projectURLs lists the internet URLs of project's services in rec: published
+// hosts and backends mounted under them.
+func projectURLs(rec publicRecord, project string) []serviceURL {
+	var out []serviceURL
+	for _, s := range rec.Services {
+		if s.Project != project {
+			continue
+		}
+		out = append(out, serviceURL{s.Service, "https://" + s.Host})
+		for _, mt := range s.Mounts {
+			out = append(out, serviceURL{mt.Service, "https://" + s.Host + mt.Path})
+		}
+	}
+	return longestFirst(out)
+}
+
+// toLocal is the reverse of toInternet: the given internet URLs go back to
+// their services' local URLs.
+func toLocal(env map[string]string, project string, urls []serviceURL) map[string]string {
+	urls = longestFirst(urls)
 	out := make(map[string]string, len(env))
 	for k, v := range env {
-		for svc, h := range hosts {
-			v = strings.ReplaceAll(v, "https://"+h, ServiceURL(project, svc))
+		for _, u := range urls {
+			v = strings.ReplaceAll(v, u.URL, ServiceURL(project, u.Service))
 		}
 		out[k] = v
 	}
 	return out
 }
 
-// internetRefs lists the published services of project whose https URL
-// appears in env.
-func internetRefs(env map[string]string, project string, rec publicRecord) []string {
-	seen := map[string]bool{}
-	for _, s := range rec.Services {
-		if s.Project != project {
-			continue
-		}
-		for _, v := range env {
-			if strings.Contains(v, "https://"+s.Host) {
-				seen[s.Service] = true
+// internetRefs lists the internet URLs (of project's services in rec) that
+// appear in env. A mount URL counts as its backend, not the host it is under.
+func internetRefs(env map[string]string, project string, rec publicRecord) []serviceURL {
+	urls := projectURLs(rec, project)
+	var out []serviceURL
+	seen := map[serviceURL]bool{}
+	for _, v := range env {
+		for _, u := range urls {
+			if strings.Contains(v, u.URL) {
+				v = strings.ReplaceAll(v, u.URL, "")
+				if !seen[u] {
+					seen[u] = true
+					out = append(out, u)
+				}
 			}
 		}
 	}
-	return sortedSet(seen)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Service != out[j].Service {
+			return out[i].Service < out[j].Service
+		}
+		return out[i].URL < out[j].URL
+	})
+	return out
 }
 
 func sortedSet(m map[string]bool) []string {
@@ -522,10 +607,13 @@ type ExposeOptions struct {
 	// SetAccessEnv sets CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD on the
 	// service (and redeploys it), for apps that verify Access tokens.
 	SetAccessEnv bool
-	// BackendHosts publishes, first, the services this frontend calls (found
-	// in its build_env) that are not published yet: service -> host.
+	// Services this frontend calls (found in its build_env) that are not
+	// published yet are mounted under its host at /_berth/<service>, behind
+	// the same Access login. BackendHosts publishes some of them on their own
+	// host instead: service -> host.
 	BackendHosts map[string]string
-	// BackendAccess is the access of those backends (policy name or "public").
+	// BackendAccess is the access of the BackendHosts backends (policy name
+	// or "public").
 	BackendAccess string
 }
 
@@ -537,7 +625,7 @@ type ExposeResult struct {
 	AccessAUD   string          `json:"access_aud,omitempty" jsonschema:"AUD tag of the Access application, for apps that verify Access tokens"`
 	TeamDomain  string          `json:"team_domain,omitempty"`
 	Tunnel      *TunnelResult   `json:"tunnel,omitempty"`
-	Backends    []BackendResult `json:"backends,omitempty" jsonschema:"backends published first because this frontend calls them"`
+	Backends    []BackendResult `json:"backends,omitempty" jsonschema:"backends this frontend calls, published with it: mounted under its host at /_berth/<service>, or on their own host (backend_hosts)"`
 	Rebuild     *RedeployResult `json:"rebuild,omitempty" jsonschema:"the frontend rebuilt with the backends' internet URLs in its build_env"`
 	AlreadyDone bool            `json:"already_done,omitempty"`
 	Warnings    []string        `json:"warnings,omitempty"`
@@ -593,17 +681,33 @@ func Expose(ctx context.Context, o ExposeOptions) (ExposeResult, error) {
 
 	// A frontend that calls other services of the project through their
 	// local URLs needs them published too, and rebuilt with their https URLs.
+	// By default they are mounted under this frontend's host, so the browser
+	// calls them on the same host with the same Access cookie.
 	buildEnv := buildEnvOf(st)
 	refs := localRefs(buildEnv, o.Project, o.Service)
-	var missing []string
-	for _, b := range refs {
-		if _, ok := rec.find(o.Project, b); !ok && o.BackendHosts[b] == "" {
-			missing = append(missing, b)
+	var mounts []publicMount
+	for b := range o.BackendHosts {
+		if !contains(refs, b) {
+			return res, fmt.Errorf("backend_hosts: %s/%s's build_env does not call %s (it calls: %s)", o.Project, o.Service, b, strings.Join(refs, ", "))
 		}
 	}
-	if len(missing) > 0 {
-		res.Hint = "This frontend's build_env calls these services through their local URLs, which do not work from the internet. Ask the user for a host for each and pass backend_hosts (and backend_access), or publish them first with expose_service."
-		return res, fmt.Errorf("%s/%s calls %s, which are not published", o.Project, o.Service, strings.Join(missing, ", "))
+	for _, b := range refs {
+		if _, ok := rec.find(o.Project, b); ok || o.BackendHosts[b] != "" {
+			continue
+		}
+		bst, err := appContainer(ctx, o.Project, b)
+		if err != nil {
+			return res, fmt.Errorf("%s/%s calls %s: %w", o.Project, o.Service, b, err)
+		}
+		if bst.Labels[labelPublic] != "true" {
+			return res, fmt.Errorf("%s/%s calls %s, which is not routed by the local proxy; run run_service for it with public=true first", o.Project, o.Service, b)
+		}
+		mounts = append(mounts, publicMount{Service: b, Path: mountPath(b)})
+	}
+	if len(o.BackendHosts) > 0 {
+		if err := checkAccessChoice(o.BackendAccess, nil); err != nil {
+			return res, fmt.Errorf("backend_access: %w", err)
+		}
 	}
 
 	cf, err := newCloudflare()
@@ -641,7 +745,7 @@ func Expose(ctx context.Context, o ExposeOptions) (ExposeResult, error) {
 		}
 	}
 	if len(o.BackendHosts) > 0 && o.BackendAccess != AccessPublic {
-		res.Warnings = append(res.Warnings, "The backends are behind Access on their own hosts. A browser call from the frontend to another host carries no Access cookie unless the app sends credentials and Access allows the frontend's origin (CORS settings in the Access application); if the calls fail, publish the API with backend_access=public and rely on the API's own auth, or tell the user.")
+		res.Warnings = append(res.Warnings, "The backend_hosts backends are behind Access on their own hosts. A browser call from the frontend to another host carries no Access cookie unless the app sends credentials and Access allows the frontend's origin (CORS settings in the Access application); if the calls fail, publish the API with backend_access=public and rely on the API's own auth, or tell the user.")
 	}
 	if len(res.Backends) > 0 {
 		acct := rec.AccountID
@@ -649,30 +753,6 @@ func Expose(ctx context.Context, o ExposeOptions) (ExposeResult, error) {
 			return res, err
 		}
 		rec.AccountID = firstNonEmpty(rec.AccountID, acct)
-	}
-
-	if len(refs) > 0 {
-		hosts := map[string]string{}
-		for _, s := range rec.Services {
-			if s.Project == o.Project {
-				hosts[s.Service] = s.Host
-			}
-		}
-		rb, err := redeployWithBuildEnv(ctx, o.Project, o.Service, toInternet(buildEnv, o.Project, hosts))
-		res.Rebuild = &rb
-		if err != nil || !rb.OK {
-			res.Hint = "Rebuilding the frontend with the backends' internet URLs failed, so it was not published (the backends stay published). Read rebuild.build.log."
-			return res, err
-		}
-	}
-
-	tr, err := ensureTunnel(ctx, cf, &rec)
-	res.Tunnel = &tr
-	if err != nil {
-		return res, err
-	}
-	if err := ensureProxy(ctx, o.Project); err != nil {
-		return res, err
 	}
 
 	// From here on, undo what was done if a later step fails.
@@ -683,7 +763,37 @@ func Expose(ctx context.Context, o ExposeOptions) (ExposeResult, error) {
 		}
 		return res, err
 	}
-	ps := publicService{Project: o.Project, Service: o.Service, Host: o.Host, ZoneID: zone.ID, PublishedAt: time.Now().UTC().Format(time.RFC3339)}
+
+	if len(refs) > 0 {
+		urls := map[string]string{}
+		for _, s := range rec.Services {
+			if s.Project == o.Project {
+				urls[s.Service] = "https://" + s.Host
+			}
+		}
+		for _, mt := range mounts {
+			urls[mt.Service] = "https://" + o.Host + mt.Path
+		}
+		rb, err := redeployWithBuildEnv(ctx, o.Project, o.Service, toInternet(buildEnv, o.Project, urls))
+		res.Rebuild = &rb
+		if err != nil || !rb.OK {
+			res.Hint = "Rebuilding the frontend with the backends' internet URLs failed, so it was not published (backends published on their own hosts stay published). Read rebuild.build.log."
+			return res, err
+		}
+		// Rebuilt with internet URLs that will not work if publishing fails.
+		undo = append(undo, func() { _, _ = redeployWithBuildEnv(ctx, o.Project, o.Service, buildEnv) })
+	}
+
+	tr, err := ensureTunnel(ctx, cf, &rec)
+	res.Tunnel = &tr
+	if err != nil {
+		return fail(err)
+	}
+	if err := ensureProxy(ctx, o.Project); err != nil {
+		return fail(err)
+	}
+
+	ps := publicService{Project: o.Project, Service: o.Service, Host: o.Host, ZoneID: zone.ID, PublishedAt: time.Now().UTC().Format(time.RFC3339), Mounts: mounts}
 
 	switch {
 	case o.Access == AccessPublic:
@@ -754,6 +864,12 @@ func Expose(ctx context.Context, o ExposeOptions) (ExposeResult, error) {
 		return res, err
 	}
 	res.OK, res.InternetURL, res.Access, res.AccessAUD = true, "https://"+o.Host, ps.Access, ps.AccessAUD
+	for _, mt := range mounts {
+		res.Backends = append(res.Backends, BackendResult{Service: mt.Service, OK: true, InternetURL: "https://" + o.Host + mt.Path, Access: ps.Access + ", via " + o.Service})
+	}
+	if len(mounts) > 0 {
+		res.Warnings = append(res.Warnings, "Backends are reached under this host at "+mountPrefix+"<service> (the prefix is removed before they get the request), so the frontend's build_env URLs now end in that path. This works when the frontend adds paths after the build_env value. If the frontend's API calls fail, for example because it builds URLs with new URL('/path', base) or the backend redirects to its own absolute paths, unexpose the frontend and publish again with backend_hosts.")
+	}
 
 	if o.SetAccessEnv && ps.Access != AccessPublic {
 		team, err := cf.TeamDomain(ctx, rec.AccountID)
@@ -875,7 +991,7 @@ func unexpose(ctx context.Context, project, svc string, restore bool) (UnexposeR
 			}
 			if st, ok, err := dockercli.InspectContainer(ctx, containerName(project, other.Service)); err == nil && ok {
 				for _, r := range internetRefs(buildEnvOf(st), project, rec) {
-					if r == svc {
+					if r.URL == "https://"+ps.Host { // its own host, not a mount of it under another frontend
 						users = append(users, other.Service)
 					}
 				}
@@ -946,19 +1062,15 @@ func unexpose(ctx context.Context, project, svc string, restore bool) (UnexposeR
 	}
 	// Switch a frontend back to its backends' local URLs.
 	env := buildEnvOf(st)
-	hosts := map[string]string{}
-	all := append(rec.Services, ps)
-	for _, s := range all {
-		if s.Project == project {
-			hosts[s.Service] = s.Host
+	all := append(append([]publicService(nil), rec.Services...), ps)
+	var refs []serviceURL
+	for _, r := range internetRefs(env, project, publicRecord{Services: all}) {
+		if r.Service != svc {
+			refs = append(refs, r)
 		}
 	}
-	if refs := internetRefs(env, project, publicRecord{Services: all}); len(refs) > 0 {
-		back := map[string]string{}
-		for _, r := range refs {
-			back[r] = hosts[r]
-		}
-		rb, err := redeployWithBuildEnv(ctx, project, svc, toLocal(env, project, back))
+	if len(refs) > 0 {
+		rb, err := redeployWithBuildEnv(ctx, project, svc, toLocal(env, project, refs))
 		res.Rebuild = &rb
 		if err != nil || !rb.OK {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("unpublished, but rebuilding it with the local backend URLs failed (%v); its build_env still points at the internet URLs", err))
@@ -1007,4 +1119,13 @@ func Tunnel(ctx context.Context) *TunnelStatus {
 		ts.Connector = st.Status
 	}
 	return ts
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
