@@ -48,7 +48,47 @@ const (
 )
 
 // newCloudflare is replaced in tests.
-var newCloudflare = func() (*cloudflare.Client, error) { return cloudflare.New() }
+// newCloudflare returns a client for the configured token and the account
+// chosen with SetCloudflareAccount; it is replaced in tests.
+var newCloudflare = func() (*cloudflare.Client, error) {
+	c, err := cloudflare.New()
+	if err != nil {
+		return nil, err
+	}
+	if rec, err := loadPublic(); err == nil {
+		c.Account = rec.AccountID
+	}
+	return c, nil
+}
+
+// CloudflareClient is newCloudflare for the berth CLI.
+func CloudflareClient() (*cloudflare.Client, error) { return newCloudflare() }
+
+// SetCloudflareAccount makes berth use this account, after checking that the
+// token can list its zones.
+func SetCloudflareAccount(ctx context.Context, id string) ([]cloudflare.Zone, error) {
+	id = strings.TrimSpace(id)
+	c, err := cloudflare.New()
+	if err != nil {
+		return nil, err
+	}
+	zones, err := c.Zones(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(zones) == 0 {
+		return nil, fmt.Errorf("the API token sees no domain in account %s", id)
+	}
+	rec, err := loadPublic()
+	if err != nil {
+		return nil, err
+	}
+	if rec.AccountID != "" && rec.AccountID != id && (rec.TunnelID != "" || len(rec.Services) > 0) {
+		return nil, fmt.Errorf("berth already published services from account %s; unexpose them first", rec.AccountID)
+	}
+	rec.AccountID = id
+	return zones, savePublic(rec)
+}
 
 func tunnelName() string {
 	if v := strings.TrimSpace(os.Getenv("BERTH_TUNNEL_NAME")); v != "" {
@@ -396,16 +436,12 @@ func SetupTunnel(ctx context.Context) (TunnelResult, error) {
 // with its token. It records the account and tunnel in rec.
 func ensureTunnel(ctx context.Context, cf *cloudflare.Client, rec *publicRecord) (TunnelResult, error) {
 	var res TunnelResult
-	if rec.AccountID == "" {
-		acct, err := cf.AccountID(ctx)
-		if err != nil {
-			return res, err
-		}
-		rec.AccountID = acct
+	acct, err := cf.AccountID(ctx)
+	if err != nil {
+		return res, err
 	}
-	acct := rec.AccountID
+	rec.AccountID = acct
 	var t cloudflare.Tunnel
-	var err error
 	if rec.TunnelID != "" {
 		t, err = cf.GetTunnel(ctx, acct, rec.TunnelID)
 		if cloudflare.NotFound(err) {
@@ -574,10 +610,8 @@ func Expose(ctx context.Context, o ExposeOptions) (ExposeResult, error) {
 	if err != nil {
 		return res, err
 	}
-	if rec.AccountID == "" {
-		if rec.AccountID, err = cf.AccountID(ctx); err != nil {
-			return res, err
-		}
+	if rec.AccountID, err = cf.AccountID(ctx); err != nil {
+		return res, err
 	}
 	zones, err := cf.Zones(ctx, rec.AccountID)
 	if err != nil {

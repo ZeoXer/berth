@@ -76,6 +76,9 @@ type Client struct {
 	BaseURL string
 	Token   string
 	HTTP    *http.Client
+	// Account is the account to use when CLOUDFLARE_ACCOUNT_ID is not set
+	// (berth keeps the one chosen with `berth token account`).
+	Account string
 }
 
 // New returns a client for the configured token.
@@ -194,13 +197,16 @@ func (c *Client) AccountID(ctx context.Context) (string, error) {
 	if id := strings.TrimSpace(os.Getenv(AccountEnv)); id != "" {
 		return id, nil
 	}
-	var accts []Account
-	if err := c.do(ctx, http.MethodGet, "/accounts", nil, nil, &accts); err != nil {
+	if c.Account != "" {
+		return c.Account, nil
+	}
+	accts, err := c.Accounts(ctx)
+	if err != nil {
 		return "", err
 	}
 	switch len(accts) {
 	case 0:
-		return "", errors.New("the Cloudflare API token cannot see any account")
+		return "", fmt.Errorf("the Cloudflare API token cannot see any account or zone; give it Zone Read on your domain (or set %s)", AccountEnv)
 	case 1:
 		return accts[0].ID, nil
 	}
@@ -208,13 +214,41 @@ func (c *Client) AccountID(ctx context.Context) (string, error) {
 	for i, a := range accts {
 		names[i] = a.Name + " (" + a.ID + ")"
 	}
-	return "", fmt.Errorf("the API token can see several accounts; set %s to one of: %s", AccountEnv, strings.Join(names, ", "))
+	return "", fmt.Errorf("the API token can see several accounts; pick one with `berth token account <id>`: %s", strings.Join(names, ", "))
+}
+
+// Accounts lists the accounts the token can see: through /accounts, or else
+// through the zones it can read.
+func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
+	var accts []Account
+	if err := c.do(ctx, http.MethodGet, "/accounts", nil, nil, &accts); err != nil {
+		return nil, err
+	}
+	if len(accts) > 0 {
+		return accts, nil
+	}
+	// Listing accounts needs an account-level read permission that berth's
+	// token does not otherwise need; the zones it can read name their
+	// account too.
+	var zones []Zone
+	if err := c.do(ctx, http.MethodGet, "/zones", url.Values{"per_page": {"50"}}, nil, &zones); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, z := range zones {
+		if z.Account.ID != "" && !seen[z.Account.ID] {
+			seen[z.Account.ID] = true
+			accts = append(accts, z.Account)
+		}
+	}
+	return accts, nil
 }
 
 // Zone is a DNS zone (a domain on Cloudflare).
 type Zone struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Account Account `json:"account"`
 }
 
 // Zones lists the zones of an account.

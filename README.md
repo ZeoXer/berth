@@ -131,10 +131,11 @@ mod 用 `~/andrewyang/berth/bin/berth`，路徑不同的話改 `main.js` 開頭�
 
 ```bash
 bin/berth token set      # 存進系統的安全儲存：macOS Keychain、Windows 認證管理員、Linux Secret Service
+bin/berth token account  # token 看得到多個帳號時，列出來；再用 berth token account <id> 選一個
 bin/berth token check    # 檢查讀得到哪些東西
 ```
 
-環境變數 `CLOUDFLARE_API_TOKEN` 會蓋過存起來的 token（測試、或沒有安全儲存的環境例如 WSL）。token 看得到多個帳號時，用 `CLOUDFLARE_ACCOUNT_ID` 指定。
+環境變數 `CLOUDFLARE_API_TOKEN` 會蓋過存起來的 token（測試、或沒有安全儲存的環境例如 WSL）。選好的帳號記在 `~/.berth/public.json`；環境變數 `CLOUDFLARE_ACCOUNT_ID` 會蓋過它。
 
 ## 試跑範例
 

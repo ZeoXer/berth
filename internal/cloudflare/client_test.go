@@ -96,12 +96,27 @@ func TestAccountID(t *testing.T) {
 		t.Fatalf("one account: %q %v", id, err)
 	}
 	n = 2
-	if _, err := c.AccountID(context.Background()); err == nil || !strings.Contains(err.Error(), AccountEnv) {
+	if _, err := c.AccountID(context.Background()); err == nil || !strings.Contains(err.Error(), "berth token account") {
 		t.Fatalf("two accounts: %v", err)
 	}
 	t.Setenv(AccountEnv, "a2")
 	if id, _ := c.AccountID(context.Background()); id != "a2" {
 		t.Fatalf("env account: %q", id)
+	}
+}
+
+func TestAccountIDFromZones(t *testing.T) {
+	t.Setenv(AccountEnv, "")
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/accounts":
+			_, _ = io.WriteString(w, `{"success":true,"result":[]}`)
+		case "/zones":
+			_, _ = io.WriteString(w, `{"success":true,"result":[{"id":"z1","name":"example.com","account":{"id":"a9","name":"Mine"}},{"id":"z2","name":"example.org","account":{"id":"a9","name":"Mine"}}]}`)
+		}
+	})
+	if id, err := c.AccountID(context.Background()); err != nil || id != "a9" {
+		t.Fatalf("account from zones: %q %v", id, err)
 	}
 }
 

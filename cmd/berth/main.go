@@ -4,7 +4,7 @@
 //
 //	berth status [--project P] [--json]
 //	berth redeploy [--detach] [--json] <project> <service>
-//	berth token set|check|delete
+//	berth token set|account|check|delete
 //
 // Deploying something new is the MCP server's job (bin/berth-mcp).
 package main
@@ -38,6 +38,7 @@ func usage() {
                                                recorded source and replace its container
   berth token set                              store the Cloudflare API token in the
                                                system keyring (read from stdin)
+  berth token account [ID]                     list the accounts the token sees, or pick one
   berth token check                            show which token is used and what it can do
   berth token delete                           remove the token from the keyring
 `)
@@ -167,6 +168,12 @@ func internetText(s service) string {
 // ---------------------------------------------------------------- token
 
 func token(args []string) error {
+	if len(args) == 0 {
+		usage()
+	}
+	if args[0] == "account" && len(args) <= 2 {
+		return tokenAccount(args[1:])
+	}
 	if len(args) != 1 {
 		usage()
 	}
@@ -183,6 +190,39 @@ func token(args []string) error {
 		return nil
 	}
 	usage()
+	return nil
+}
+
+func tokenAccount(args []string) error {
+	ctx := context.Background()
+	if len(args) == 1 {
+		zones, err := ops.SetCloudflareAccount(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		names := make([]string, len(zones))
+		for i, z := range zones {
+			names[i] = z.Name
+		}
+		fmt.Printf("berth will use account %s (domains: %s)\n", args[0], strings.Join(names, ", "))
+		return nil
+	}
+	c, err := ops.CloudflareClient()
+	if err != nil {
+		return err
+	}
+	accts, err := c.Accounts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range accts {
+		mark := " "
+		if a.ID == c.Account {
+			mark = "*"
+		}
+		fmt.Printf("%s %s  %s\n", mark, a.ID, a.Name)
+	}
+	fmt.Println("pick one with: berth token account <id>")
 	return nil
 }
 
@@ -222,7 +262,7 @@ func tokenCheck() error {
 		return err
 	}
 	fmt.Println("token from:", map[string]string{"env": cloudflare.TokenEnv, "keyring": "system keyring"}[source])
-	c, err := cloudflare.New()
+	c, err := ops.CloudflareClient()
 	if err != nil {
 		return err
 	}
