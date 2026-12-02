@@ -43,16 +43,23 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 
 需要 Docker（OrbStack 或 Docker Desktop）和 git。
 
-### 用打包好的版本（不用裝 Go）
+### 安裝打包好的版本（不用裝 Go）
 
-`scripts/release.sh` 會在 `dist/` 產生各平台的壓縮檔（Windows amd64、macOS arm64、Linux amd64），裡面是 `berth`、`berth-mcp`、`zbpack-json` 三個執行檔。三個要放在同一個資料夾，`berth-mcp` 會在自己旁邊找 `zbpack-json`。
+從 [GitHub Releases](https://github.com/ZeoXer/berth/releases) 下載最新版，`berth`、`berth-mcp`、`zbpack-json` 三個執行檔會放在同一個資料夾（`berth-mcp` 在自己旁邊找 `zbpack-json`）。
 
-```bash
-scripts/release.sh                 # 全部平台
-scripts/release.sh windows/amd64   # 只打包 Windows
+```powershell
+# Windows（PowerShell）：裝到 %LOCALAPPDATA%\berth，並加進 PATH
+irm https://raw.githubusercontent.com/ZeoXer/berth/main/install.ps1 | iex
 ```
 
-解開後執行 `berth-mcp -check` 確認找得到 Docker 和 `zbpack-json`，再照下面「接到 Claude Code」設定 MCP，路徑換成解開的位置。
+```bash
+# macOS / Linux：裝到 ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/ZeoXer/berth/main/install.sh | sh
+```
+
+安裝完會跑 `berth-mcp -check`，確認找得到 Docker 和 `zbpack-json`。之後更新用 `berth update`（`--check` 只看有沒有新版），更新完要重新連線 MCP（Claude Code 裡打 `/mcp`）。設定 MCP 見下面「接到 Claude Code」，路徑換成安裝的位置。
+
+發新版：推一個 `v` 開頭的 tag（例如 `git tag v0.1.0 && git push origin v0.1.0`），GitHub Actions 會跑測試、用 `scripts/release.sh` 打包各平台，發佈成 release。
 
 Windows 注意：
 - 用 Docker Desktop（WSL2 backend）。proxy 佔 `127.0.0.1:80`，被 IIS 等佔走時設環境變數 `BERTH_HTTP_PORT`（例如 `8080`）
@@ -62,10 +69,10 @@ Windows 注意：
 
 ### 從原始碼編譯
 
-需要 Go 1.25 以上。
+需要 Go 1.26 以上。
 
 ```bash
-cd ~/andrewyang/berth
+git clone https://github.com/ZeoXer/berth.git && cd berth
 
 # 1. MCP server 與 CLI
 go mod tidy && go build -o bin/berth-mcp ./cmd/berth-mcp && go build -o bin/berth ./cmd/berth
@@ -87,7 +94,7 @@ python3 -I scripts/e2e/e2e.py            # --keep 保留部署結果，--no-cach
 ### 接到 Claude Code
 
 ```bash
-claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
+claude mcp add berth -- <berth 目錄>/bin/berth-mcp   # 用打包版的話，換成解開的位置
 ```
 
 ### 接到 Claude Desktop
@@ -98,7 +105,7 @@ claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
 {
   "mcpServers": {
     "berth": {
-      "command": "/Users/<你>/andrewyang/berth/bin/berth-mcp"
+      "command": "<berth 目錄>/bin/berth-mcp"
     }
   }
 }
@@ -111,19 +118,20 @@ claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
 ```bash
 bin/berth status [--project P] [--json]       # 按專案列出部署的服務，標出程式碼是否比部署的版本新
 bin/berth redeploy [--detach] [--json] P S    # 重新部署；--detach 在背景跑，進度寫在 ~/.berth/P/S.redeploy.json
-bin/berth token set|check|delete              # Cloudflare API token（見「公開到網路」）
+bin/berth token set|account|check|delete      # Cloudflare API token（見「公開到網路」）
+bin/berth update [--check]                    # 換成 GitHub 上的最新版
 ```
 
 `integrations/herdr-app/berth/` 是 herdr 桌面版的 mod：按專案分組、顯示「source changed / up to date」、一鍵重新部署。
 啟停、log、shell 交給既有的 Docker mod，這裡不重複做。安裝：
 
 ```bash
-ln -s ~/andrewyang/berth/integrations/herdr-app/berth ~/.config/herdr-app/mods/berth
+ln -s <berth 目錄>/integrations/herdr-app/berth ~/.config/herdr-app/mods/berth
 herdr-app check ~/.config/herdr-app/mods/berth
 # 在 ~/.config/herdr-app/keys.json 的 global 加上 "cmd-shift-b": "mod.open:berth"
 ```
 
-mod 用 `~/andrewyang/berth/bin/berth`，路徑不同的話改 `main.js` 開頭的 `BERTH`。
+mod 預設用 `~/andrewyang/berth/bin/berth`，路徑不同的話改 `main.js` 開頭的 `BERTH`。
 
 ## 公開到網路（Cloudflare）
 
@@ -163,7 +171,7 @@ bin/berth token check    # 檢查讀得到哪些東西
 
 `examples/guestbook` 是刻意不附 Dockerfile 的三服務專案（Vite 前端、Express API、Postgres）。接好 MCP 後，對 agent 說：
 
-> 把 ~/andrewyang/berth/examples/guestbook 部署到本機，專案名稱 guestbook
+> 把 <berth 目錄>/examples/guestbook 部署到本機，專案名稱 guestbook
 
 預期 agent 會：分析 → 建 postgres → build 並啟動 api（帶 `DATABASE_URL`）→ 以 api 的網址當 `VITE_API_URL` build 前端 → 啟動 web → 給你 `http://web.guestbook.localhost`。
 
@@ -174,7 +182,7 @@ bin/berth token check    # 檢查讀得到哪些東西
 | `BERTH_HTTP_PORT` | `80` | 本機反向代理的 port |
 | `BERTH_DOMAIN` | `localhost` | 網址後綴 |
 | `BERTH_STATE_DIR` | `~/.berth` | 存 Dockerfile 與 CLI 重新部署進度的位置 |
-| `BERTH_ZBPACK_JSON` | `bin/zbpack-json` | helper 路徑 |
+| `BERTH_ZBPACK_JSON` | `berth-mcp` 旁邊，再找 PATH | helper 路徑 |
 | `BERTH_DOCKER` | 自動尋找 | docker CLI 路徑 |
 | `BERTH_TUNNEL_NAME` | `berth` | 共用的 Cloudflare Tunnel 名稱 |
 | `CLOUDFLARE_API_TOKEN` | 系統安全儲存 | 蓋過 `berth token set` 存的 token |

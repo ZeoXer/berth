@@ -14,13 +14,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/andrewyang/berth/internal/analyze"
-	"github.com/andrewyang/berth/internal/dockercli"
-	"github.com/andrewyang/berth/internal/ops"
-	"github.com/andrewyang/berth/internal/zbpack"
+	"github.com/ZeoXer/berth/internal/analyze"
+	"github.com/ZeoXer/berth/internal/dockercli"
+	"github.com/ZeoXer/berth/internal/ops"
+	"github.com/ZeoXer/berth/internal/zbpack"
 )
 
-const version = "0.1.0"
+// version is set at build time (scripts/release.sh); "dev" for local builds.
+var version = "dev"
 
 const instructions = `Deploy a project's services as containers on this computer's Docker engine.
 

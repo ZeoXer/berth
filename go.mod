@@ -1,4 +1,4 @@
-module github.com/andrewyang/berth
+module github.com/ZeoXer/berth
 
 go 1.26.0
 

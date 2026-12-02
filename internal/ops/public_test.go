@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andrewyang/berth/internal/cloudflare"
+	"github.com/ZeoXer/berth/internal/cloudflare"
 )
 
 func TestZoneForHost(t *testing.T) {

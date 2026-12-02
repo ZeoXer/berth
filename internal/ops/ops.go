@@ -28,10 +28,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/andrewyang/berth/internal/analyze"
-	"github.com/andrewyang/berth/internal/dockercli"
-	"github.com/andrewyang/berth/internal/titleprefix"
-	"github.com/andrewyang/berth/internal/zbpack"
+	"github.com/ZeoXer/berth/internal/analyze"
+	"github.com/ZeoXer/berth/internal/dockercli"
+	"github.com/ZeoXer/berth/internal/titleprefix"
+	"github.com/ZeoXer/berth/internal/zbpack"
 )
 
 const (

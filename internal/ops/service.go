@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/andrewyang/berth/internal/analyze"
-	"github.com/andrewyang/berth/internal/dockercli"
+	"github.com/ZeoXer/berth/internal/analyze"
+	"github.com/ZeoXer/berth/internal/dockercli"
 )
 
 // A service's settings are not kept in a separate state file. They live on its

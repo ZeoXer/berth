@@ -8,10 +8,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+# VERSION is the release tag in CI; locally, git describe.
+version=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
 platforms=("$@")
 if [ ${#platforms[@]} -eq 0 ]; then
-	platforms=(windows/amd64 darwin/arm64 linux/amd64)
+	platforms=(windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64)
 fi
 
 rm -rf dist && mkdir -p dist
@@ -23,8 +24,8 @@ for p in "${platforms[@]}"; do
 	mkdir -p "$out"
 	echo "== $p"
 	export GOOS=$goos GOARCH=$goarch CGO_ENABLED=0
-	go build -trimpath -ldflags "-s -w" -o "$out/berth$ext" ./cmd/berth
-	go build -trimpath -ldflags "-s -w" -o "$out/berth-mcp$ext" ./cmd/berth-mcp
+	go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out/berth$ext" ./cmd/berth
+	go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out/berth-mcp$ext" ./cmd/berth-mcp
 	(cd tools/zbpack-json && go build -trimpath -ldflags "-s -w" -o "../../$out/zbpack-json$ext" .)
 	unset GOOS GOARCH CGO_ENABLED
 	if [ "$goos" = windows ]; then

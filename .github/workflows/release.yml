@@ -1,0 +1,27 @@
+# Pushing a tag such as v0.1.0 builds the release packages and publishes
+# them as a GitHub release, which install.ps1, install.sh and
+# `berth update` download.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: scripts/release.sh
+        env:
+          VERSION: ${{ github.ref_name }}
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

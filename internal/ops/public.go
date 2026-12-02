@@ -28,8 +28,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andrewyang/berth/internal/cloudflare"
-	"github.com/andrewyang/berth/internal/dockercli"
+	"github.com/ZeoXer/berth/internal/cloudflare"
+	"github.com/ZeoXer/berth/internal/dockercli"
 )
 
 const (

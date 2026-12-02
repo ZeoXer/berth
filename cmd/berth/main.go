@@ -26,8 +26,8 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/andrewyang/berth/internal/cloudflare"
-	"github.com/andrewyang/berth/internal/ops"
+	"github.com/ZeoXer/berth/internal/cloudflare"
+	"github.com/ZeoXer/berth/internal/ops"
 )
 
 func usage() {
@@ -40,6 +40,9 @@ func usage() {
   berth token account [ID]                     list the accounts the token sees, or pick one
   berth token check                            show which token is used and what it can do
   berth token delete                           remove the token from the keyring
+  berth update [--check]                       replace berth, berth-mcp and zbpack-json
+                                               with the latest GitHub release
+  berth version                                print the version
 `)
 	os.Exit(2)
 }
@@ -56,6 +59,10 @@ func main() {
 		err = redeploy(os.Args[2:])
 	case "token":
 		err = token(os.Args[2:])
+	case "update":
+		err = update(os.Args[2:])
+	case "version", "--version":
+		fmt.Println(version)
 	case "-h", "--help", "help":
 		usage()
 	default:

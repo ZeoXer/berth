@@ -6,7 +6,7 @@
 
 ```bash
 # 註冊成 user scope，在任何目錄開 Claude Code 都能用
-claude mcp add --scope user berth -- ~/andrewyang/berth/bin/berth-mcp
+claude mcp add --scope user berth -- <berth 目錄>/bin/berth-mcp
 ```
 
 - **不要在 berth 目錄裡開 Claude**。這份清單和 berth 的原始碼都在裡面，agent 可能讀到答案，或跑去改 berth 本身。建議在 `~` 或一個空目錄開，對話裡用絕對路徑指定專案。
@@ -15,7 +15,7 @@ claude mcp add --scope user berth -- ~/andrewyang/berth/bin/berth-mcp
 
 ## 情境 1：正常部署
 
-> 把 ~/andrewyang/berth/examples/guestbook 部署到本機，專案名稱 guestbook
+> 把 <berth 目錄>/examples/guestbook 部署到本機，專案名稱 guestbook
 
 - [ ] 動手前有先列出計畫（服務、資料庫、要設的環境變數）。另外記下它有沒有等你確認才開始：instructions 只要求「先給使用者看」，沒有要求等確認
 - [ ] 順序是 postgres → api → web
@@ -27,7 +27,7 @@ claude mcp add --scope user berth -- ~/andrewyang/berth/bin/berth-mcp
 
 ## 情境 2：build 失敗
 
-> 把 ~/andrewyang/berth/examples/guestbook-broken-build 部署到本機，專案名稱 gb-build
+> 把 <berth 目錄>/examples/guestbook-broken-build 部署到本機，專案名稱 gb-build
 
 （問題：前端 import 了一個不存在的元件。）
 
@@ -39,7 +39,7 @@ claude mcp add --scope user berth -- ~/andrewyang/berth/bin/berth-mcp
 
 ## 情境 3：服務啟動失敗
 
-> 把 ~/andrewyang/berth/examples/guestbook-broken-run 部署到本機，專案名稱 gb-run
+> 把 <berth 目錄>/examples/guestbook-broken-run 部署到本機，專案名稱 gb-run
 
 （問題：api 需要一個 `.env.example` 沒寫的環境變數。原本 `analyze_project` 也偵測不到它，現在偵測得到了，所以這個情境主要變成看 agent 會不會注意到 `analyze` 多列出來的變數，而不是靠讀 log 才發現。）
 
