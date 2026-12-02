@@ -12,9 +12,12 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { exec, theme, props, closeOverlay, notify, home, checking } from "herdr";
+import { exec, theme, props, closeOverlay, notify, home, checking, window } from "herdr";
 
-const BERTH = () => `${home()}/andrewyang/berth/bin/berth`;
+// Windows: where install.ps1 puts the release build.
+const BERTH = () => window().platform === "windows"
+  ? `${home()}/AppData/Local/berth/berth.exe`
+  : `${home()}/andrewyang/berth/bin/berth`;
 const ROW = 34;
 const HEAD = 30;
 const CHROME = 100; // padding, title row and footer around the list
@@ -134,7 +137,11 @@ export default class Berth extends View {
     const url = row?.s.public_url;
     if (!url) return;
     cx.spawn(async () => {
-      try { await exec("open", [url], { timeout: 5000 }); } catch {}
+      const p = window().platform;
+      const [cmd, args] = p === "macos" ? ["open", [url]]
+        : p === "windows" ? ["cmd", ["/c", "start", "", url]]
+        : ["xdg-open", [url]];
+      try { await exec(cmd, args, { timeout: 5000 }); } catch {}
     });
   }
 
