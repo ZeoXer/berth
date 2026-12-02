@@ -17,6 +17,7 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 ```
 
 - 服務網址：`http://<service>.<project>.localhost`
+- 經過 proxy 打開的網頁，分頁標題前面會加上 `[berth] `，和正式站的分頁分得出來。做法是 Traefik 的 local plugin（`internal/titleprefix`）在 `</head>` 前插入一小段 script，app 之後用 JS 改標題也會保留前綴；API、靜態檔、壓縮過的回應和 websocket 都不動。用環境變數 `BERTH_TITLE_PREFIX` 換前綴，設成空字串就關掉；已在跑的服務要 redeploy 才會套用
 - 同專案的服務用服務名稱互連，例如 `postgres://...@postgres:5432/...`
 - 狀態全部記在 Docker 上（環境變數在 container 設定裡，其餘在 label、volume 上），沒有另外的狀態檔
 - 每次 build 用的 Dockerfile 存在 `~/.berth/<project>/<service>.Dockerfile`

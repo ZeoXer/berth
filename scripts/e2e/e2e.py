@@ -33,11 +33,13 @@ def step(title):
     print(f"\n== {title}")
 
 
-def http(method, host, path, body=None):
+def http(method, host, path, body=None, accept=None):
     """Request through the local proxy; returns (status, text)."""
+    headers = {"Host": host, "Content-Type": "application/json"}
+    if accept:
+        headers["Accept"] = accept
     rq = urllib.request.Request("http://127.0.0.1" + path, method=method,
-                                data=json.dumps(body).encode() if body else None,
-                                headers={"Host": host, "Content-Type": "application/json"})
+                                data=json.dumps(body).encode() if body else None, headers=headers)
     try:
         with urllib.request.urlopen(rq, timeout=10) as r:
             return r.status, r.read().decode()
@@ -95,6 +97,11 @@ def main(c):
     check(bool(msgs) and msgs[0].get("body") == "hello $USER", "message is stored verbatim")
     st, html = http("GET", f"web.{P}.localhost", "/")
     check(st == 200 and 'id="root"' in html, "web serves the page")
+    st, html = http("GET", f"web.{P}.localhost", "/", accept="text/html,*/*")
+    check(st == 200 and 'const p="[berth] "' in html and html.index("const p=") < html.lower().index("</head>"),
+          "browser page load gets the [berth] title script in <head>")
+    st, txt = http("GET", f"api.{P}.localhost", "/api/messages", accept="text/html,*/*")
+    check(st == 200 and "const p=" not in txt, "JSON responses are left alone")
     check("listening" in c.call("get_logs", project=P, service="api", tail=20)["log"], "get_logs returns the api log")
 
     step("get_status")

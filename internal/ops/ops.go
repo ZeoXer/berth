@@ -7,8 +7,12 @@
 package ops
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -26,6 +30,7 @@ import (
 
 	"github.com/andrewyang/berth/internal/analyze"
 	"github.com/andrewyang/berth/internal/dockercli"
+	"github.com/andrewyang/berth/internal/titleprefix"
 	"github.com/andrewyang/berth/internal/zbpack"
 )
 
@@ -37,6 +42,9 @@ const (
 
 	proxyName  = "berth-traefik"
 	proxyImage = "traefik:v3"
+	// labelProxyVersion marks the proxy's configuration, so an older proxy
+	// is recreated when berth needs a newer one.
+	labelProxyVersion = "berth.proxy-version"
 
 	maxLogBytes        = 12 * 1024
 	maxDockerfileBytes = 16 * 1024
@@ -88,6 +96,16 @@ func ServiceURL(project, svc string) string {
 		return fmt.Sprintf("http://%s:%d", host, p)
 	}
 	return "http://" + host
+}
+
+// TitlePrefix is put before the page title of public services, so their
+// browser tabs stand out from production ones. BERTH_TITLE_PREFIX overrides
+// the default "[berth] "; setting it to "" turns the prefix off.
+func TitlePrefix() string {
+	if v, ok := os.LookupEnv("BERTH_TITLE_PREFIX"); ok {
+		return v
+	}
+	return "[berth] "
 }
 
 func checkNames(project, svc string) error {
@@ -652,6 +670,13 @@ func RunService(ctx context.Context, o RunOptions) (RunResult, error) {
 			"--label", "traefik.http.routers."+router+".entrypoints=web",
 			"--label", "traefik.http.services."+router+".loadbalancer.server.port="+strconv.Itoa(cfg.Port),
 		)
+		if prefix := TitlePrefix(); prefix != "" {
+			mw := router + "-title"
+			args = append(args,
+				"--label", "traefik.http.middlewares."+mw+".plugin.titleprefix.prefix="+prefix,
+				"--label", "traefik.http.routers."+router+".middlewares="+mw,
+			)
+		}
 		res.PublicURL = ServiceURL(o.Project, o.Service)
 	}
 	args = append(args, o.Image)
@@ -858,23 +883,28 @@ func ensureProxy(ctx context.Context, project string) error {
 	if err != nil {
 		return err
 	}
+	var networks []string
+	if exists && st.Labels[labelProxyVersion] != proxyVersion() {
+		// Recreate an outdated proxy and reattach it to every project.
+		if networks, err = berthNetworks(ctx, proxyName); err != nil {
+			return err
+		}
+		if err := dockercli.RemoveContainer(ctx, proxyName); err != nil {
+			return err
+		}
+		exists = false
+	}
 	if !exists {
 		if err := portFree(HTTPPort()); err != nil {
 			return fmt.Errorf("cannot start the local proxy on port %d: %v (set BERTH_HTTP_PORT to another port)", HTTPPort(), err)
 		}
-		_, err := dockercli.Run(ctx, nil,
-			"run", "-d", "--name", proxyName, "--restart", "unless-stopped",
-			"--label", labelKind+"=proxy",
-			"-p", fmt.Sprintf("127.0.0.1:%d:80", HTTPPort()),
-			"-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
-			proxyImage,
-			"--providers.docker=true",
-			"--providers.docker.exposedbydefault=false",
-			"--entrypoints.web.address=:80",
-			"--log.level=WARN",
-		)
-		if err != nil {
+		if err := createProxy(ctx); err != nil {
 			return fmt.Errorf("start proxy: %w", err)
+		}
+		for _, n := range networks {
+			if err := dockercli.ConnectNetwork(ctx, n, proxyName); err != nil {
+				return err
+			}
 		}
 	} else if st.Status != "running" {
 		if _, err := dockercli.Run(ctx, nil, "start", proxyName); err != nil {
@@ -882,6 +912,97 @@ func ensureProxy(ctx context.Context, project string) error {
 		}
 	}
 	return dockercli.ConnectNetwork(ctx, networkName(project), proxyName)
+}
+
+// proxyArgs are the docker create arguments of the proxy, without the
+// version label.
+func proxyArgs() []string {
+	return []string{
+		"--restart", "unless-stopped",
+		"--label", labelKind + "=proxy",
+		"-p", fmt.Sprintf("127.0.0.1:%d:80", HTTPPort()),
+		"-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
+		proxyImage,
+		"--providers.docker=true",
+		"--providers.docker.exposedbydefault=false",
+		"--entrypoints.web.address=:80",
+		"--log.level=WARN",
+		"--experimental.localPlugins.titleprefix.moduleName=" + titleprefix.ModuleName,
+	}
+}
+
+// proxyVersion changes whenever the proxy's arguments or plugin change.
+func proxyVersion() string {
+	sum := sha256.Sum256([]byte(strings.Join(proxyArgs(), "\x00") + "\x00" + titleprefix.Source))
+	return hex.EncodeToString(sum[:6])
+}
+
+// createProxy creates the proxy, copies the title prefix plugin into it
+// (Traefik loads local plugins from ./plugins-local, its workdir is /) and
+// starts it. Copying instead of bind-mounting works with any Docker host.
+func createProxy(ctx context.Context) error {
+	args := append([]string{"create", "--name", proxyName, "--label", labelProxyVersion + "=" + proxyVersion()}, proxyArgs()...)
+	if _, err := dockercli.Run(ctx, nil, args...); err != nil {
+		return err
+	}
+	plugin, err := pluginTar()
+	if err == nil {
+		_, err = dockercli.Run(ctx, bytes.NewReader(plugin), "cp", "-", proxyName+":/")
+	}
+	if err == nil {
+		_, err = dockercli.Run(ctx, nil, "start", proxyName)
+	}
+	if err != nil {
+		_ = dockercli.RemoveContainer(ctx, proxyName)
+	}
+	return err
+}
+
+func pluginTar() ([]byte, error) {
+	dir := "plugins-local/src/" + titleprefix.ModuleName + "/"
+	files := []struct{ name, body string }{
+		{"go.mod", "module " + titleprefix.ModuleName + "\n\ngo 1.22\n"},
+		{".traefik.yml", "displayName: berth title prefix\ntype: middleware\nimport: " + titleprefix.ModuleName +
+			"\nsummary: Puts a prefix before the page title of berth services.\ntestData:\n  prefix: \"[berth] \"\n"},
+		{"titleprefix.go", titleprefix.Source},
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, d := range []string{"plugins-local/", "plugins-local/src/", "plugins-local/src/github.com/", "plugins-local/src/github.com/berth/", dir} {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d, Mode: 0o755}); err != nil {
+			return nil, err
+		}
+	}
+	for _, f := range files {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: dir + f.name, Mode: 0o644, Size: int64(len(f.body))}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write([]byte(f.body)); err != nil {
+			return nil, err
+		}
+	}
+	err := tw.Close()
+	return buf.Bytes(), err
+}
+
+// berthNetworks lists the berth project networks a container is attached to.
+func berthNetworks(ctx context.Context, container string) ([]string, error) {
+	res, err := dockercli.Run(ctx, nil, "inspect", "-f", "{{json .NetworkSettings.Networks}}", container)
+	if err != nil {
+		return nil, err
+	}
+	var nets map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &nets); err != nil {
+		return nil, fmt.Errorf("read proxy networks: %w", err)
+	}
+	var out []string
+	for n := range nets {
+		if strings.HasPrefix(n, "berth-") {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // portFree reports an error only when something already listens on the port.
