@@ -12,8 +12,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -911,7 +911,14 @@ func ensureProxy(ctx context.Context, project string) error {
 			return err
 		}
 	}
-	return dockercli.ConnectNetwork(ctx, networkName(project), proxyName)
+	if err := dockercli.ConnectNetwork(ctx, networkName(project), proxyName); err != nil {
+		return err
+	}
+	// berth-cloudflared reaches the proxy through the edge network.
+	if _, err := dockercli.Run(ctx, nil, "network", "inspect", edgeNetwork); err == nil {
+		return dockercli.ConnectNetwork(ctx, edgeNetwork, proxyName)
+	}
+	return nil
 }
 
 // proxyArgs are the docker create arguments of the proxy, without the
@@ -926,8 +933,15 @@ func proxyArgs() []string {
 		"--providers.docker=true",
 		"--providers.docker.exposedbydefault=false",
 		"--entrypoints.web.address=:80",
+		// Requests only reach the proxy from this computer or through
+		// berth-cloudflared, so the X-Forwarded-* headers they bring
+		// (https from Cloudflare) can be passed on to the apps.
+		"--entrypoints.web.forwardedHeaders.insecure=true",
 		"--log.level=WARN",
 		"--experimental.localPlugins.titleprefix.moduleName=" + titleprefix.ModuleName,
+		// Routes of services published through Cloudflare (see public.go).
+		"--providers.file.directory=" + proxyDynamicDir,
+		"--providers.file.watch=true",
 	}
 }
 
@@ -950,6 +964,13 @@ func createProxy(ctx context.Context) error {
 		_, err = dockercli.Run(ctx, bytes.NewReader(plugin), "cp", "-", proxyName+":/")
 	}
 	if err == nil {
+		rec, rerr := loadPublic()
+		routes, terr := dynamicTar(rec.Services)
+		if err = errors.Join(rerr, terr); err == nil {
+			_, err = dockercli.Run(ctx, bytes.NewReader(routes), "cp", "-", proxyName+":/")
+		}
+	}
+	if err == nil {
 		_, err = dockercli.Run(ctx, nil, "start", proxyName)
 	}
 	if err != nil {
@@ -960,21 +981,30 @@ func createProxy(ctx context.Context) error {
 
 func pluginTar() ([]byte, error) {
 	dir := "plugins-local/src/" + titleprefix.ModuleName + "/"
-	files := []struct{ name, body string }{
-		{"go.mod", "module " + titleprefix.ModuleName + "\n\ngo 1.22\n"},
-		{".traefik.yml", "displayName: berth title prefix\ntype: middleware\nimport: " + titleprefix.ModuleName +
-			"\nsummary: Puts a prefix before the page title of berth services.\ntestData:\n  prefix: \"[berth] \"\n"},
-		{"titleprefix.go", titleprefix.Source},
-	}
+	return tarFiles(
+		[]string{"plugins-local/", "plugins-local/src/", "plugins-local/src/github.com/", "plugins-local/src/github.com/berth/", dir},
+		[]tarFile{
+			{dir + "go.mod", "module " + titleprefix.ModuleName + "\n\ngo 1.22\n"},
+			{dir + ".traefik.yml", "displayName: berth title prefix\ntype: middleware\nimport: " + titleprefix.ModuleName +
+				"\nsummary: Puts a prefix before the page title of berth services.\ntestData:\n  prefix: \"[berth] \"\n"},
+			{dir + "titleprefix.go", titleprefix.Source},
+		})
+}
+
+type tarFile struct{ name, body string }
+
+// tarFiles builds a tar archive for `docker cp -` (world-readable, so the
+// proxy can read it whichever user it runs as).
+func tarFiles(dirs []string, files []tarFile) ([]byte, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	for _, d := range []string{"plugins-local/", "plugins-local/src/", "plugins-local/src/github.com/", "plugins-local/src/github.com/berth/", dir} {
+	for _, d := range dirs {
 		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d, Mode: 0o755}); err != nil {
 			return nil, err
 		}
 	}
 	for _, f := range files {
-		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: dir + f.name, Mode: 0o644, Size: int64(len(f.body))}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: f.name, Mode: 0o644, Size: int64(len(f.body))}); err != nil {
 			return nil, err
 		}
 		if _, err := tw.Write([]byte(f.body)); err != nil {
@@ -1037,6 +1067,9 @@ type ServiceStatus struct {
 	EnvKeys    []string `json:"env_keys,omitempty" jsonschema:"names of the environment variables set through berth; values are not shown"`
 	Volumes    []string `json:"volumes,omitempty"`
 	Project    string   `json:"project"`
+	// Set for services published through Cloudflare (expose_service).
+	InternetURL string `json:"internet_url,omitempty" jsonschema:"https URL on the internet, through the Cloudflare tunnel"`
+	Access      string `json:"access,omitempty" jsonschema:"who can open internet_url: an Access policy name, emails, or public"`
 	// Source is set for app services built by build_service.
 	Source *DeployedSource `json:"source,omitempty" jsonschema:"where the deployed image was built from and whether those files changed since"`
 }
@@ -1060,6 +1093,7 @@ func Status(ctx context.Context, project string) ([]ServiceStatus, error) {
 	}
 	out := make([]ServiceStatus, 0, len(entries))
 	snapshots := map[string]snapshotResult{}
+	published := publishedByService()
 	for _, e := range entries {
 		l := dockercli.ParseLabels(e.Labels)
 		s := ServiceStatus{
@@ -1074,6 +1108,9 @@ func Status(ctx context.Context, project string) ([]ServiceStatus, error) {
 		}
 		if l[labelPublic] == "true" {
 			s.PublicURL = ServiceURL(l[labelProject], l[labelService])
+		}
+		if p, ok := published[l[labelProject]+"/"+l[labelService]]; ok {
+			s.InternetURL, s.Access = "https://"+p.Host, p.Access
 		}
 		s.Port, _ = strconv.Atoi(l[labelPort])
 		s.HealthPath = l[labelHealthPath]
@@ -1126,6 +1163,9 @@ func Destroy(ctx context.Context, project, svc string, removeData bool) (Destroy
 	if err := checkNames(project, svc); err != nil {
 		return res, err
 	}
+
+	// Take published services off the internet first.
+	res.Warnings = append(res.Warnings, unexposeProject(ctx, project, svc)...)
 
 	entries, err := dockercli.ListByLabel(ctx, labelProject, project)
 	if err != nil {

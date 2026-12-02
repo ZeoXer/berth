@@ -4,11 +4,13 @@
 //
 //	berth status [--project P] [--json]
 //	berth redeploy [--detach] [--json] <project> <service>
+//	berth token set|check|delete
 //
 // Deploying something new is the MCP server's job (bin/berth-mcp).
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +25,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"golang.org/x/term"
+
+	"github.com/andrewyang/berth/internal/cloudflare"
 	"github.com/andrewyang/berth/internal/ops"
 )
 
@@ -31,6 +36,10 @@ func usage() {
   berth status [--project P] [--json]          what berth has deployed, by project
   berth redeploy [--detach] [--json] P S       rebuild service S of project P from its
                                                recorded source and replace its container
+  berth token set                              store the Cloudflare API token in the
+                                               system keyring (read from stdin)
+  berth token check                            show which token is used and what it can do
+  berth token delete                           remove the token from the keyring
 `)
 	os.Exit(2)
 }
@@ -45,6 +54,8 @@ func main() {
 		err = status(os.Args[2:])
 	case "redeploy":
 		err = redeploy(os.Args[2:])
+	case "token":
+		err = token(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -123,7 +134,7 @@ func status(args []string) error {
 	for _, p := range projects {
 		fmt.Fprintf(w, "%s\n", p.Name)
 		for _, s := range p.Services {
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", s.Service, s.State, sourceText(s), s.PublicURL)
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\n", s.Service, s.State, sourceText(s), s.PublicURL, internetText(s))
 		}
 	}
 	return w.Flush()
@@ -144,6 +155,120 @@ func sourceText(s service) string {
 	default:
 		return "unknown: " + s.Source.Detail
 	}
+}
+
+func internetText(s service) string {
+	if s.InternetURL == "" {
+		return ""
+	}
+	return s.InternetURL + " (" + s.Access + ")"
+}
+
+// ---------------------------------------------------------------- token
+
+func token(args []string) error {
+	if len(args) != 1 {
+		usage()
+	}
+	switch args[0] {
+	case "set":
+		return tokenSet()
+	case "check":
+		return tokenCheck()
+	case "delete":
+		if err := cloudflare.DeleteToken(); err != nil {
+			return err
+		}
+		fmt.Println("Removed the Cloudflare API token from the system keyring.")
+		return nil
+	}
+	usage()
+	return nil
+}
+
+func tokenSet() error {
+	var tok string
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, "Cloudflare API token (input hidden): ")
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		tok = string(b)
+	} else {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			return fmt.Errorf("read the token from stdin: %w", err)
+		}
+		tok = line
+	}
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return errors.New("no token given")
+	}
+	if err := cloudflare.SaveToken(tok); err != nil {
+		return fmt.Errorf("save the token in the system keyring: %w", err)
+	}
+	fmt.Println("Saved the Cloudflare API token in the system keyring. Check it with: berth token check")
+	return nil
+}
+
+// tokenCheck tries the read side of every API berth uses, so a missing
+// permission shows up here rather than halfway through expose_service.
+func tokenCheck() error {
+	_, source, err := cloudflare.Token()
+	if err != nil {
+		return err
+	}
+	fmt.Println("token from:", map[string]string{"env": cloudflare.TokenEnv, "keyring": "system keyring"}[source])
+	c, err := cloudflare.New()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	acct, err := c.AccountID(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println("account:   ", acct)
+	failed := 0
+	check := func(what, perm string, f func() (string, error)) {
+		if out, err := f(); err != nil {
+			fmt.Printf("✗ %s: %v\n  needs: %s\n", what, err, perm)
+			failed++
+		} else {
+			fmt.Printf("✓ %s: %s\n", what, out)
+		}
+	}
+	check("zones", "Zone Read (and DNS Write on the zone)", func() (string, error) {
+		zs, err := c.Zones(ctx, acct)
+		names := make([]string, len(zs))
+		for i, z := range zs {
+			names[i] = z.Name
+		}
+		return strings.Join(names, ", "), err
+	})
+	check("tunnels", "Cloudflare Tunnel Write", func() (string, error) {
+		_, found, err := c.FindTunnel(ctx, acct, "berth")
+		return map[bool]string{true: "tunnel \"berth\" exists", false: "readable"}[found], err
+	})
+	check("access policies", "Access: Apps and Policies Write", func() (string, error) {
+		ps, err := c.AccessPolicies(ctx, acct)
+		names := make([]string, len(ps))
+		for i, p := range ps {
+			names[i] = fmt.Sprintf("%q", p.Name)
+		}
+		return strings.Join(names, ", "), err
+	})
+	check("access team domain", "Access: Organizations, Identity Providers, and Groups Read (only for set_access_env)", func() (string, error) {
+		return c.TeamDomain(ctx, acct)
+	})
+	fmt.Println("(write permissions are only tried by expose_service)")
+	if failed > 0 {
+		os.Exit(1)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- redeploy

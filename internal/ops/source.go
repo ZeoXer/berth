@@ -285,6 +285,13 @@ type RedeployResult struct {
 // Redeploy rebuilds a running app service from the source and build settings
 // recorded on its image, then replaces its container keeping every setting.
 func Redeploy(ctx context.Context, project, svc string) (RedeployResult, error) {
+	return redeployWithBuildEnv(ctx, project, svc, nil)
+}
+
+// redeployWithBuildEnv is Redeploy with another build_env (nil keeps the
+// recorded one). The new build_env is recorded on the image as usual, so later
+// redeploys keep it.
+func redeployWithBuildEnv(ctx context.Context, project, svc string, buildEnv map[string]string) (RedeployResult, error) {
 	var res RedeployResult
 	if err := checkNames(project, svc); err != nil {
 		return res, err
@@ -309,6 +316,9 @@ func Redeploy(ctx context.Context, project, svc string) (RedeployResult, error) 
 	env, err := decodeBuildEnv(l[labelBuildEnv])
 	if err != nil {
 		return res, err
+	}
+	if buildEnv != nil {
+		env = buildEnv
 	}
 	o := BuildOptions{Project: project, Service: svc, Path: l[labelSource], BuildEnv: env, Platform: l[labelBuildPlatform]}
 	if l[labelDockerfileSource] == "override" {

@@ -42,6 +42,8 @@ Files an app writes (SQLite databases, uploads, local Cloudflare D1/KV state) ar
 
 To pause services use stop_service and start_service: they keep the containers and all settings. destroy removes services and forgets their settings.
 
+Publishing on the internet (through the user's Cloudflare account): expose_service gives a running service an https URL such as https://myapp.example.com, through one shared Cloudflare Tunnel, behind Cloudflare Access. Before calling it, propose a host name to the user and wait for them to confirm it, and ask who may open it (an existing Access policy name, a list of emails, or "public"); never pick either on your own. The service must run with public=true. A frontend whose build_env calls other services through their local URLs needs those services published too: pass backend_hosts (hosts the user confirmed) and backend_access, and berth rebuilds the frontend with the https URLs. unexpose_service takes a service off the internet. The computer must stay on for the URL to work. Needs a Cloudflare API token (the user runs "berth token set" once).
+
 Service names must be lowercase letters, digits and dashes. Services in one project reach each other by service name (e.g. postgres://...@postgres:5432). destroy deletes containers and images; it keeps database data and saved Dockerfiles unless remove_data is true, and needs the user's confirmation.`
 
 func main() {
@@ -163,6 +165,18 @@ type logsOut struct {
 
 type statusOut struct {
 	Services []ops.ServiceStatus `json:"services"`
+	Tunnel   *ops.TunnelStatus   `json:"tunnel,omitempty" jsonschema:"the Cloudflare tunnel connector, if berth set one up"`
+}
+
+type exposeIn struct {
+	Project       string            `json:"project"`
+	Service       string            `json:"service"`
+	Host          string            `json:"host" jsonschema:"full host name the user confirmed, one level under their domain, e.g. myapp.example.com"`
+	Access        string            `json:"access,omitempty" jsonschema:"name of an existing reusable Cloudflare Access policy, or \"public\" for no login at all; give this or access_emails"`
+	AccessEmails  []string          `json:"access_emails,omitempty" jsonschema:"emails allowed to log in; berth creates a policy for this service"`
+	SetAccessEnv  bool              `json:"set_access_env,omitempty" jsonschema:"also set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD on the service and restart it, for apps that verify Access tokens themselves"`
+	BackendHosts  map[string]string `json:"backend_hosts,omitempty" jsonschema:"for a frontend: service -> host for the services its build_env calls that are not published yet (hosts the user confirmed)"`
+	BackendAccess string            `json:"backend_access,omitempty" jsonschema:"access for those backends: a policy name or \"public\""`
 }
 
 func registerTools(s *mcp.Server) {
@@ -254,12 +268,43 @@ func registerTools(s *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in statusIn) (*mcp.CallToolResult, statusOut, error) {
 		list, err := ops.Status(ctx, in.Project)
-		return nil, statusOut{Services: list}, err
+		return nil, statusOut{Services: list, Tunnel: ops.Tunnel(ctx)}, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "setup_tunnel",
+		Description: "Create (or find) the shared Cloudflare Tunnel \"berth\" and run the berth-cloudflared container that connects it. expose_service does this by itself; call it to check the setup. Needs the Cloudflare API token (berth token set).",
+		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, ops.TunnelResult, error) {
+		res, err := ops.SetupTunnel(ctx)
+		return nil, res, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "expose_service",
+		Description: "Publish a running service on the internet at https://<host> through the shared Cloudflare Tunnel: adds the tunnel route, a DNS record and (unless access is \"public\") a Cloudflare Access application so only allowed people can log in. Propose the host to the user and get their confirmation first, and ask them who may open it. A frontend whose build_env calls unpublished services is refused unless backend_hosts covers them; then berth publishes those first and rebuilds the frontend with their https URLs.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in exposeIn) (*mcp.CallToolResult, ops.ExposeResult, error) {
+		res, err := ops.Expose(ctx, ops.ExposeOptions{
+			Project: in.Project, Service: in.Service, Host: in.Host,
+			Access: in.Access, AccessEmails: in.AccessEmails, SetAccessEnv: in.SetAccessEnv,
+			BackendHosts: in.BackendHosts, BackendAccess: in.BackendAccess,
+		})
+		return nil, res, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "unexpose_service",
+		Description: "Take a published service off the internet: removes its DNS record, tunnel route and Access application (and the policy berth created for it). A frontend that was rebuilt with internet URLs is rebuilt with the local URLs again. Refused while a published frontend still calls it.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in redeployIn) (*mcp.CallToolResult, ops.UnexposeResult, error) {
+		res, err := ops.Unexpose(ctx, in.Project, in.Service)
+		return nil, res, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "destroy",
-		Description: "Remove a service, or a whole project: its containers, images and (for a project) network, then prunes unused Docker build cache (shared by all projects, so later builds of other projects may be slower). Database volumes and the saved Dockerfiles are kept unless remove_data is true. Also cleans up leftovers, e.g. a project that only has a data volume left. Ask the user before calling this.",
+		Description: "Remove a service, or a whole project: its containers, images and (for a project) network, then prunes unused Docker build cache (shared by all projects, so later builds of other projects may be slower). Database volumes and the saved Dockerfiles are kept unless remove_data is true. Also cleans up leftovers, e.g. a project that only has a data volume left. Services published with expose_service are taken off the internet first. Ask the user before calling this.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in destroyIn) (*mcp.CallToolResult, ops.DestroyResult, error) {
 		res, err := ops.Destroy(ctx, in.Project, in.Service, in.RemoveData)

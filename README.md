@@ -19,7 +19,7 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 - 服務網址：`http://<service>.<project>.localhost`
 - 經過 proxy 打開的網頁，分頁標題前面會加上 `[berth] `，和正式站的分頁分得出來。做法是 Traefik 的 local plugin（`internal/titleprefix`）在 `</head>` 前插入一小段 script，app 之後用 JS 改標題也會保留前綴；API、靜態檔、壓縮過的回應和 websocket 都不動。用環境變數 `BERTH_TITLE_PREFIX` 換前綴，設成空字串就關掉；已在跑的服務要 redeploy 才會套用
 - 同專案的服務用服務名稱互連，例如 `postgres://...@postgres:5432/...`
-- 狀態全部記在 Docker 上（環境變數在 container 設定裡，其餘在 label、volume 上），沒有另外的狀態檔
+- 狀態記在 Docker 上（環境變數在 container 設定裡，其餘在 label、volume 上）。唯一的例外是公開到網路的服務（`expose_service`），記在 `~/.berth/public.json`：label 在 container 建立後就改不了，而公開不應該重啟服務
 - 每次 build 用的 Dockerfile 存在 `~/.berth/<project>/<service>.Dockerfile`
 - build 時會在 image 上記錄來源（路徑、檔案指紋、git commit、build 時間、`build_env`），所以能看出程式碼是否比部署的版本新，也能照原設定重新部署
 
@@ -33,8 +33,11 @@ bin/berth-mcp ── docker CLI ──► 本機 Docker（OrbStack）
 | `run_service` | 起 container、接上 Traefik、做 HTTP health check，回傳網址與 log。重新部署時，沒傳的設定（環境變數、port、health 路徑、volume）沿用上一個 container；可用 `env_file` 從檔案讀值、`unset_env` 刪變數、`volumes` 掛持久目錄 |
 | `redeploy_service` | 程式碼改了之後用：照部署版本記錄的路徑、Dockerfile、`build_env` 重新 build，再重建 container（設定全部沿用）。build 失敗時原本的 container 不動。`get_status` 的 `source.state` 是 `changed` 時就是有東西要部署 |
 | `stop_service` / `start_service` | 暫停 / 恢復服務或整個專案，container 和設定都保留 |
-| `get_logs` / `get_status` | 查 log、查狀態 |
-| `destroy` | 移除服務或整個專案的 container、image、網路，並清掉沒在用的 build cache（BuildKit 無法區分是哪個專案的 cache，所以會清掉所有專案沒在用的 cache，其他專案下次 build 會慢一點）；資料庫資料和存下來的 Dockerfile 預設保留（`remove_data=true` 才刪）。只剩殘留物（例如只剩 volume）的專案也清得掉 |
+| `get_logs` / `get_status` | 查 log、查狀態（公開的服務會多 `internet_url` 和 `access`） |
+| `setup_tunnel` | 建立（或找到）共用的 Cloudflare Tunnel「berth」，跑 `berth-cloudflared` container |
+| `expose_service` | 把服務公開成 `https://<host>`：tunnel 路由、DNS、Cloudflare Access 應用一次設好。host 和誰能登入都要使用者確認；前端呼叫的後端可以一起公開，並自動用公開網址重 build 前端 |
+| `unexpose_service` | 取消公開，Cloudflare 上建的東西全部刪掉；前端會用本機網址重 build 回來 |
+| `destroy` | 移除服務或整個專案的 container、image、網路（公開到網路的服務先取消公開），並清掉沒在用的 build cache（BuildKit 無法區分是哪個專案的 cache，所以會清掉所有專案沒在用的 cache，其他專案下次 build 會慢一點）；資料庫資料和存下來的 Dockerfile 預設保留（`remove_data=true` 才刪）。只剩殘留物（例如只剩 volume）的專案也清得掉 |
 
 ## 安裝
 
@@ -87,6 +90,7 @@ claude mcp add berth -- ~/andrewyang/berth/bin/berth-mcp
 ```bash
 bin/berth status [--project P] [--json]       # 按專案列出部署的服務，標出程式碼是否比部署的版本新
 bin/berth redeploy [--detach] [--json] P S    # 重新部署；--detach 在背景跑，進度寫在 ~/.berth/P/S.redeploy.json
+bin/berth token set|check|delete              # Cloudflare API token（見「公開到網路」）
 ```
 
 `integrations/herdr-app/berth/` 是 herdr 桌面版的 mod：按專案分組、顯示「source changed / up to date」、一鍵重新部署。
@@ -99,6 +103,38 @@ herdr-app check ~/.config/herdr-app/mods/berth
 ```
 
 mod 用 `~/andrewyang/berth/bin/berth`，路徑不同的話改 `main.js` 開頭的 `BERTH`。
+
+## 公開到網路（Cloudflare）
+
+`expose_service` 把本機的服務公開成 `https://<host>`，預設要登入（Cloudflare Access）才看得到：
+
+```
+使用者 → Cloudflare Access（登入）→ Tunnel「berth」→ berth-cloudflared → berth-traefik → 服務
+```
+
+- 所有服務共用一個 tunnel 和一個 `berth-cloudflared` container（在 `berth-edge` 網路，和 proxy 相通）
+- 請求帶著公開的 Host 進到 proxy，proxy 用 `~/.berth/public.json` 產生的路由轉給服務，不經過本機那條加 `[berth]` 標題的路由
+- `access`：現有的 reusable policy 名稱、`access_emails`（berth 幫這個服務建 policy，取消公開時一起刪），或 `public`（不登入）
+- `set_access_env: true` 會在服務上設 `CF_ACCESS_TEAM_DOMAIN`、`CF_ACCESS_AUD`，給自己會驗證 Access JWT 的 app 用；取消公開時拿掉
+- 電腦關機，網址就連不到；免費憑證只涵蓋一層子網域，所以 host 要像 `myapp.example.com`，不能是 `a.b.example.com`
+
+### API token
+
+到 Cloudflare 後台 → My Profile → API Tokens 建一個 token，權限：
+
+| 範圍 | 權限 |
+|---|---|
+| Account | Cloudflare Tunnel：Edit |
+| Account | Access: Apps and Policies：Edit |
+| Account | Access: Organizations, Identity Providers, and Groups：Read（`set_access_env` 和 `berth token check` 用） |
+| Zone（只選要用的網域） | DNS：Edit、Zone：Read |
+
+```bash
+bin/berth token set      # 存進系統的安全儲存：macOS Keychain、Windows 認證管理員、Linux Secret Service
+bin/berth token check    # 檢查讀得到哪些東西
+```
+
+環境變數 `CLOUDFLARE_API_TOKEN` 會蓋過存起來的 token（測試、或沒有安全儲存的環境例如 WSL）。token 看得到多個帳號時，用 `CLOUDFLARE_ACCOUNT_ID` 指定。
 
 ## 試跑範例
 
@@ -117,6 +153,9 @@ mod 用 `~/andrewyang/berth/bin/berth`，路徑不同的話改 `main.js` 開頭�
 | `BERTH_STATE_DIR` | `~/.berth` | 存 Dockerfile 與 CLI 重新部署進度的位置 |
 | `BERTH_ZBPACK_JSON` | `bin/zbpack-json` | helper 路徑 |
 | `BERTH_DOCKER` | 自動尋找 | docker CLI 路徑 |
+| `BERTH_TUNNEL_NAME` | `berth` | 共用的 Cloudflare Tunnel 名稱 |
+| `CLOUDFLARE_API_TOKEN` | 系統安全儲存 | 蓋過 `berth token set` 存的 token |
+| `CLOUDFLARE_ACCOUNT_ID` | token 唯一看得到的帳號 | 指定 Cloudflare 帳號 |
 
 ## 目前的限制（v0.1）
 
